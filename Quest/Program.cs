@@ -13,7 +13,7 @@ static class Program
         bool interactive = args.Length == 0 && !Console.IsInputRedirected;
         try
         {
-            Console.WriteLine("QUEST RANGE   /   Dota 2 + Quest Link");
+            Console.WriteLine("QUEST RANGE   /   Dota 2 + Quest Link or Steam Link");
             if (args is ["--install" or "--start", ..] && args.Length <= 2)
             {
                 if (Process.GetProcessesByName("dota2").Length > 0) throw new IOException("Сначала закрой Dota 2.");
@@ -42,7 +42,7 @@ static class Program
                     Console.WriteLine("Проверяю файлы аддона...");
                     if (Setup.Install(root)) Console.WriteLine("Аддон установлен.");
                     Setup.Start(root);
-                    Console.WriteLine("Выбери Drow Ranger или Windranger в Dota 2 и дождись появления на карте.");
+                    Console.WriteLine("Выбери Drow Ranger, Windranger или Juggernaut в Dota 2 и дождись появления на карте.");
                     Console.WriteLine("Затем нажми Enter в этом окне, чтобы включить VR.");
                     Console.ReadLine();
                 }
@@ -79,7 +79,7 @@ static class Program
                 appName = "Quest Range", mode = AppMode.XR, noFlatscreenFallback = true,
                 disableDesktopInputWindow = true, blendPreference = DisplayBlend.Opaque
             };
-            if (!SK.Initialize(settings)) throw new IOException("OpenXR unavailable. Connect Quest Link first.");
+            if (!SK.Initialize(settings)) throw new IOException("OpenXR unavailable. Connect Quest Link or Steam Link first.");
             try
             {
                 using var screen = new Capture(window);

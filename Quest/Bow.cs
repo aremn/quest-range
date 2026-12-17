@@ -31,7 +31,8 @@ sealed class Bow
     }
 }
 
-record struct Panel(Vec3 Center, Vec3 Right, Vec3 Forward, float Width, float Height)
+// Forward points from the viewer into the screen. Up tilts with the first-person camera pitch.
+record struct Panel(Vec3 Center, Vec3 Right, Vec3 Up, Vec3 Forward, float Width, float Height)
 {
     public Vec2? Intersect(Vec3 origin, Vec3 ray)
     {
@@ -40,10 +41,12 @@ record struct Panel(Vec3 Center, Vec3 Right, Vec3 Forward, float Width, float He
         float distance = Vec3.Dot(Center - origin, Forward) / dot;
         if (distance <= 0) return null;
         Vec3 hit = origin + ray * distance - Center;
-        float x = .5f + Vec3.Dot(hit, Right) / Width, y = .5f - hit.y / Height;
+        float x = .5f + Vec3.Dot(hit, Right) / Width, y = .5f - Vec3.Dot(hit, Up) / Height;
         return x is >= 0 and <= 1 && y is >= 0 and <= 1 ? new Vec2(x, y) : null;
     }
 
     public Vec3 Point(Vec2 uv) => Center + Right * ((uv.x - .5f) * Width)
-        + Vec3.Up * ((.5f - uv.y) * Height) - Forward * .012f;
+        + Up * ((.5f - uv.y) * Height) - Forward * .012f;
+
+    public Quat Facing => Quat.LookAt(Vec3.Zero, -Forward, Up);
 }

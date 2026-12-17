@@ -1,7 +1,7 @@
 [CmdletBinding()]
 param([string] $Source = 'https://api.nuget.org/v3/index.json')
 $ErrorActionPreference = 'Stop'
-Add-Type -AssemblyName System.IO.Compression.FileSystem
+Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
 $cache = Join-Path $PSScriptRoot '.packages'
 $publish = Join-Path $PSScriptRoot 'out\single'
 $target = Join-Path $PSScriptRoot 'out\Quest-Range-Windows-x64.zip'

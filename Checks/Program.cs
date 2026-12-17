@@ -38,15 +38,69 @@ static class Checks
         b.Step(1, false, .5f, false);
         b.Reset();
         Check(!b.Step(0, false, .53f, false), "tracking loss cancels");
-        var p = new QuestRange.Panel(new Vec3(0,0,-2), Vec3.Right, Vec3.Forward, 4, 2);
+        var p = new QuestRange.Panel(new Vec3(0,0,-2), Vec3.Right, Vec3.Up, Vec3.Forward, 4, 2);
         Check(p.Intersect(Vec3.Zero, Vec3.Forward) is { x: .5f, y: .5f }, "center ray");
         Check(p.Intersect(Vec3.Zero, new Vec3(-2,1,-2)) is { x: 0, y: 0 }, "upper left");
         Check(p.Intersect(Vec3.Zero, -Vec3.Forward) == null && p.Intersect(Vec3.Zero, new Vec3(3,1,-2)) == null, "offscreen");
         var frame = Workshop.Frame("view", 0xd4);
         Check(Encoding.ASCII.GetString(frame, 0, 4) == "CMND" && BinaryPrimitives.ReadInt32BigEndian(frame.AsSpan(6)) == frame.Length
               && frame[5] == 0xd4 && Encoding.ASCII.GetString(frame,12,frame.Length-12) == "quest_range view\0", "VConsole packet");
+        Check(Workshop.Parse("QUEST_RANGE 77 1 0 12 2 8", 77) == new State(true, 0, 12, Kind.Blade, 8)
+              && Workshop.Parse("QUEST_RANGE 77 0 3 0 1 6", 77) is { Eye: false, Rapid: 3, Kind: Kind.Bow, Hero: 6 }, "ping reply");
+        Check(Workshop.Parse("QUEST_RANGE 76 1 0 12 2 8", 77) == null && Workshop.Parse("QUEST_RANGE 77 1 0 12", 77) == null
+              && Workshop.Parse("QUEST_RANGE 77 2 0 0 0 0", 77) == null && Workshop.Parse("QUEST_RANGE 77 1 0 0 3 8", 77) == null,
+              "stale or malformed reply ignored");
+        Check(Stage.Stick(new Controller { stick = new Vec2(.8f, .5f) }) is { x: -.8f, y: .5f }, "stick X mirrored, Y kept");
+        TestLook();
+        TestSwing();
         if (args is ["--capture"]) TestCapture();
         if (args is ["--game"]) TestGame();
+    }
+
+    static bool Near(float a, float b, float eps = .01f) => Math.Abs(a - b) < eps;
+    static bool Near(Vec3 a, Vec3 b, float eps = .01f) => Vec3.Distance(a, b) < eps;
+
+    static void TestLook()
+    {
+        var ahead = Vec3.Forward;
+        Check(Near(Look.Yaw(ahead, new Vec3(-1, 0, 0)), 90) && Near(Look.Yaw(ahead, new Vec3(1, -.3f, 0)), -90)
+              && Near(Look.Yaw(ahead, new Vec3(0, .2f, -1)), 0), "head yaw: left positive like Dota");
+        var down = new Vec3(0, -MathF.Sin(20 * MathF.PI / 180), -MathF.Cos(20 * MathF.PI / 180));
+        Check(Near(Look.CameraPitch(Vec3.Forward), Look.Level) && Near(Look.CameraPitch(down), Look.Level + 20)
+              && Look.CameraPitch(new Vec3(0, 1, 0)) == Look.Lowest && Look.CameraPitch(new Vec3(0, -1, 0)) == Look.Highest,
+              "head pitch drives camera pitch within limits");
+
+        var look = new Look();
+        Check(!look.Reset(new Pose(Vec3.Zero, Quat.FromAngles(-90, 0, 0))), "no anchor when looking straight down");
+        Check(look.Reset(new Pose(new Vec3(0, 1.6f, 0), Quat.Identity)), "anchor on head");
+        var level = look.Place(0, Look.Level, 2);
+        Check(Near(level.Center, new Vec3(0, 1.48f, -1.8f)) && Near(level.Right, Vec3.Right) && Near(level.Up, Vec3.Up)
+              && Near(level.Height, Look.Width / 2), "level screen ahead");
+        var left = look.Place(90, Look.Level, 2);
+        Check(Near(left.Center, new Vec3(-1.8f, 1.48f, 0)) && Near(left.Forward, new Vec3(-1, 0, 0)), "screen follows yaw left");
+        var low = look.Place(0, Look.Level + 30, 2);
+        Check(low.Center.y < 1.6f - .8f && Near(Vec3.Dot(low.Forward, low.Up), 0) && low.Intersect(new Vec3(0, 1.6f, 0), low.Forward) is { x: .5f },
+              "screen tilts with pitch");
+
+        Check(look.Step(Vec3.Forward, 0) == null, "no command while still");
+        Check(look.Step(new Vec3(-1, 0, -1), 1) == "look 45.0 8.0", "look command");
+        Check(look.Step(new Vec3(-1, 0, 0), 1.01) == null, "look rate limited");
+        Check(Near(look.Follow(1.05, 2).Center, level.Center), "screen waits for the frame");
+        Check(Near(look.Follow(1 + Look.Lag + .01, 2).Center, look.Place(45, Look.Level, 2).Center), "screen catches up after lag");
+    }
+
+    static void TestSwing()
+    {
+        var swing = new Swing(Swing.Blade);
+        float dt = 1 / 72f;
+        var at = Vec3.Zero;
+        bool Move(float speed) { at += Vec3.Right * speed * dt; return swing.Step(at, dt); }
+        Check(!Move(0) && !Move(1) && !Move(2), "slow motion ignored");
+        Check(!Move(9) && !Move(.5f), "single tracking jump ignored");
+        Check(!Move(5) && Move(5) && !Move(5) && !Move(5), "fast swing strikes once");
+        Check(!Move(.2f) && !Move(5) && Move(5), "rest re-arms");
+        swing.Reset();
+        Check(!swing.Step(new Vec3(4, 0, 0), dt) && !swing.Step(Vec3.Zero, dt) && swing.Speed > Swing.Blade, "reset needs two fast frames");
     }
 
     static void TestSetup()

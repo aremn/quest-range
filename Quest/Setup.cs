@@ -79,7 +79,7 @@ static class Setup
     {
         string? path = Registry.GetValue(@"HKEY_LOCAL_MACHINE\SOFTWARE\Khronos\OpenXR\1", "ActiveRuntime", null) as string;
         if (!File.Exists(path))
-            throw Missing("Нет активного OpenXR. Установи Meta Horizon Link, открой Settings → General → OpenXR Runtime и выбери Set Meta Horizon Link as active. Подключи Quest.", Link, interactive);
+            throw Missing("Нет активного OpenXR. Для Quest Link установи Meta Horizon Link и выбери Settings → General → OpenXR Runtime → Set Meta Horizon Link as active. Для Steam Link установи SteamVR и выбери в нём Settings → OpenXR → Set SteamVR as OpenXR Runtime. Подключи Quest.", Link, interactive);
         Console.WriteLine($"OpenXR    {path}");
     }
 

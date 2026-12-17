@@ -1,15 +1,15 @@
 # Quest Range
 
-**Installing from GitHub** — Open the cloned repository in Codex and ask it to “Build, install and verify Quest Range using AGENTS.md.” For a manual build, install the [.NET 9 SDK](https://dotnet.microsoft.com/download/dotnet/9.0), run `.\Pack.ps1` in PowerShell, and extract `out\Quest-Range-Windows-x64.zip`. Run `Quest Range.exe` with Steam and Quest Link connected. The game appears on a flat screen in VR. Physical headset testing is still pending.
+**Installing from GitHub** — Open the cloned repository in Codex and ask it to “Build, install and verify Quest Range using AGENTS.md.” For a manual build, install the [.NET 9 SDK](https://dotnet.microsoft.com/download/dotnet/9.0), run `.\Pack.ps1` in PowerShell, and extract `out\Quest-Range-Windows-x64.zip`. Run `Quest Range.exe` with Steam running and the headset connected through Quest Link or Steam Link. The game appears on a flat screen in VR. In first-person view the head turns the Dota camera. Drow Ranger and Windranger shoot a bow; Juggernaut and other melee heroes strike by swinging. Head look and melee have not been tried in a headset yet.
 
-Локальная кастомка Dota 2 на карте `dota` и отдельный клиент Windows OpenXR для Quest Link. Игровой мир виден на одном плоском экране в VR. Руки, указка и натяг рисуются в 3D. Поворот головы меняет взгляд на экран. Камерой внутри игры управляет Panorama.
+Локальная кастомка Dota 2 на карте `dota` и отдельный клиент Windows OpenXR для Quest Link или Steam Link. Игровой мир виден на одном плоском экране в VR. Руки, указка, лук и меч рисуются в 3D. В тактическом виде экран стоит на месте. В виде от первого лица поворот и наклон головы поворачивают камеру Доты, а экран следует за кадром с задержкой около 0,1 с. Камерой внутри игры управляет Panorama.
 
 ## Запуск из ZIP
 
 1. Распакуй `Quest-Range-Windows-x64.zip` на ПК с Windows 11 x64 22H2 или новее. Клиент включает .NET, StereoKit и файлы аддона.
-2. Запусти Steam, закрой обычную Доту. Нужны Dota 2, [Workshop Tools DLC](https://help.steampowered.com/en/faqs/view/0CCF-571A-4430-0130) и [Meta Horizon Link](https://www.meta.com/quest/setup/) с [активным OpenXR](https://developers.meta.com/vr/documentation/unity/unity-link/).
-3. Подключи Quest Link. Открой `Quest Range.exe`. Программа проверит зависимости, найдёт Dota 2 в библиотеках Steam, установит аддон и запустит Workshop Tools.
-4. Выбери Drow Ranger или Windranger мышью. Когда герой появится на карте, нажми Enter в окне Quest Range. Окно игры не сворачивай. Закрой VConsole2, если он подключён к порту 29000. После изменения размера окна перезапусти клиент.
+2. Запусти Steam, закрой обычную Доту. Нужны Dota 2, [Workshop Tools DLC](https://help.steampowered.com/en/faqs/view/0CCF-571A-4430-0130) и [Meta Horizon Link](https://www.meta.com/quest/setup/) с [активным OpenXR](https://developers.meta.com/vr/documentation/unity/unity-link/) либо SteamVR со Steam Link в шлеме. Для Steam Link активным OpenXR должен быть SteamVR.
+3. Подключи Quest Link или Steam Link. Открой `Quest Range.exe`. Программа проверит зависимости, найдёт Dota 2 в библиотеках Steam, установит аддон и запустит Workshop Tools.
+4. Выбери мышью Drow Ranger или Windranger для лука либо Juggernaut или другого героя ближнего боя для меча. Когда герой появится на карте, нажми Enter в окне Quest Range. Окно игры не сворачивай. Закрой VConsole2, если он подключён к порту 29000. После изменения размера окна перезапусти клиент.
 
 Инструкция для друга лежит в [START.txt](START.txt). Для установки через Codex открой распакованную папку и попроси выполнить [agent.md](agent.md). Для диагностики зависимостей без установки аддона запусти в PowerShell `& '.\Quest Range.exe' --check`.
 
@@ -20,13 +20,15 @@
 | Правый луч + RT сверху | Идти в точку или атаковать врага |
 | Левый стик | Двигаться |
 | B | Сменить вид |
+| Голова | В виде от первого лица поворачивает и наклоняет камеру |
 | Правый стик вбок вблизи | Повернуть камеру на 30° |
 | Y | Вернуть экран перед собой |
 | RT у правого плеча | Взять стрелу и удерживать |
 | Поднести правую руку к левой, развести, отпустить RT | Выстрел по врагу под прицелом в радиусе атаки |
-| A вблизи | Быстрый натяг на 6 с, откат 30 с. Брать следующую стрелу можно сразу у левой руки |
+| A вблизи | Быстрый натяг на 6 с, откат 30 с. Брать следующую стрелу можно сразу у левой руки. У героя ближнего боя — 6 с ударов каждые 0,25 с |
+| Взмах мечом в правой руке или левым кулаком | Удар героя ближнего боя по врагу ближе всего к центру взгляда в радиусе атаки |
 
-Быстрый натяг — отдельная механика кастомки. Штатные способности, закупка и выбор героя остаются на клавиатуре и мыши. Выстрел использует атаку героя по цели. У стрелы нет отдельной баллистики.
+Быстрый натяг — отдельная механика кастомки. Штатные способности, закупка и выбор героя остаются на клавиатуре и мыши. Выстрел и удар мечом используют атаку героя по цели. У стрелы нет отдельной баллистики.
 
 ## Сборка и изоляция
 

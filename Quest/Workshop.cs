@@ -6,7 +6,9 @@ using System.Text;
 
 namespace QuestRange;
 
-record State(bool Eye, int Rapid, int Cooldown);
+enum Kind { None, Bow, Blade }
+
+record State(bool Eye, int Rapid, int Cooldown, Kind Kind, int Hero);
 
 sealed class Workshop : IDisposable
 {
@@ -78,13 +80,22 @@ sealed class Workshop : IDisposable
             if (type == "AINF") version = BinaryPrimitives.ReadUInt16BigEndian(header.AsSpan(4));
             if (type != "PRNT" || body.Length < 29) continue;
             string line = Encoding.UTF8.GetString(body, 28, body.Length - 28).TrimEnd('\0', '\r', '\n', ' ');
-            if (line.Split(' ') is ["QUEST_RANGE", var n, "0" or "1", var r, var c] fields
-                && n == nonce.ToString() && int.TryParse(r, out var rapid) && int.TryParse(c, out var cooldown))
+            if (Parse(line, nonce) is State s)
             {
                 Interlocked.Exchange(ref lastReply, clock.ElapsedMilliseconds);
-                state = new State(fields[2] == "1", rapid, cooldown);
+                state = s;
             }
         }
+    }
+
+    // QUEST_RANGE <nonce> <eye 0|1> <rapid s> <cooldown s> <kind 0|1|2> <hero id>
+    internal static State? Parse(string line, int nonce)
+    {
+        if (line.Split(' ') is not ["QUEST_RANGE", var n, var eye, var r, var c, var k, var h]
+            || n != nonce.ToString(System.Globalization.CultureInfo.InvariantCulture) || eye is not ("0" or "1")
+            || !int.TryParse(r, out var rapid) || !int.TryParse(c, out var cooldown)
+            || !int.TryParse(k, out var kind) || kind is < 0 or > 2 || !int.TryParse(h, out var hero)) return null;
+        return new State(eye == "1", rapid, cooldown, (Kind)kind, hero);
     }
 
     public void Dispose() => client.Dispose();
