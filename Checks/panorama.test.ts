@@ -6,10 +6,14 @@ test("Panorama maps normalized coordinates to orders, shots and camera updates",
     const events: Record<string, (data: object) => void> = {};
     const calls: unknown[] = [];
     const camera = { yaw: 0, pitch: 0 };
+    const tag = { visible: false };
+    const cells: {style: Record<string,string>}[] = [];
+    let position = [10, 56, 92];
     let frame: (() => void) | undefined;
     let target = false;
     runInNewContext(source, {
-        $: { Msg() {}, Schedule(_: number, fn: () => void) { frame = fn; } },
+        $: { Msg() {}, GetContextPanel: () => ({ FindChildTraverse: () => tag }),
+            CreatePanel() { const cell = {style:{}}; cells.push(cell); return cell; }, Schedule(_: number, fn: () => void) { frame = fn; } },
         Players: { GetPlayerHeroEntityIndex: () => 52, GetLocalPlayer: () => 0 },
         GameEvents: {
             Subscribe(name: string, fn: (data: object) => void) { events[name] = fn; },
@@ -18,15 +22,18 @@ test("Panorama maps normalized coordinates to orders, shots and camera updates",
         Entities: { IsEnemy: () => true, IsAlive: () => true, GetAbsOrigin: () => [10,20,0] },
         PlayerOrderIssuer_t: { DOTA_ORDER_ISSUER_PASSED_UNIT_ONLY: 2 },
         dotaunitorder_t: { DOTA_UNIT_ORDER_ATTACK_TARGET: 4, DOTA_UNIT_ORDER_MOVE_TO_POSITION: 1 },
-        Game: { GetScreenWidth: () => 1200, GetScreenHeight: () => 800, PrepareUnitOrders(order: object) { calls.push(order); } },
+        Game: { WorldToScreenX: (x:number, y:number) => {
+                const a = camera.yaw*Math.PI/180;
+                return 600 + 10*((x-position[0])*Math.cos(a)+(y-position[1])*Math.sin(a));
+            }, GetScreenWidth: () => 1200, GetScreenHeight: () => 800, PrepareUnitOrders(order: object) { calls.push(order); } },
         GameUI: {
             FindScreenEntities: () => target ? [{entityIndex: 42, accurateCollision: true}] : [],
             GetScreenWorldPosition: ([x,y]: number[]) => [x,y,0],
             SetCameraYaw(yaw: number) { camera.yaw = yaw; }, SetCameraTarget() {},
             SetCameraPitchMin(pitch: number) { camera.pitch = pitch; }, SetCameraPitchMax() {},
             SetCameraDistance() {}, SetCameraTerrainAdjustmentEnabled() {}, SetCameraLookAtPositionHeightOffset() {},
-            GetCameraPosition: () => [10, 56, 92], GetCameraLookAtPositionHeightOffset: () => 0,
-            SetCameraPositionFromLateralLookAtPosition(x: number,y: number) { calls.push([x,y]); },
+            GetCameraPosition: () => position, GetCameraLookAtPositionHeightOffset: () => 0,
+            SetCameraPositionFromLateralLookAtPosition(x: number,y: number) { position = [x,y,92]; calls.push([x,y]); },
             MoveCameraToEntity(id: number) { calls.push(id); },
         },
     });
@@ -37,23 +44,36 @@ test("Panorama maps normalized coordinates to orders, shots and camera updates",
     events.qr_point(point);
     expect(calls.pop()).toMatchObject({TargetIndex:42, OrderType:4});
     events.qr_view({eye:1, yaw:0});
-    expect(calls.pop()).toEqual([10,165]);
+    expect(position[0]).toBeCloseTo(8.2);
     expect(camera.pitch).toBe(8);
-
-    // Head angles arrive at the server tick. The camera eases toward them.
+    expect(tag.visible).toBe(false);
+    frame!();
+    expect(tag.visible).toBe(true);
+    expect(cells[0].style.backgroundColor).toBe("#00ffff");
+    const left = cells.slice(1).map(c => c.style.backgroundColor);
     events.qr_view({eye:1, yaw:90, pitch:20});
+    frame!();
+    expect(camera.yaw).toBe(0);
+    expect(position[0]).toBeCloseTo(11.8);
+    frame!();
+    expect(tag.visible).toBe(true);
+    expect(cells[0].style.backgroundColor).toBe("#ff00ff");
+    expect(cells.slice(1).map(c => c.style.backgroundColor)).toEqual(left);
     frame!();
     expect(camera.yaw).toBeCloseTo(54);
     expect(camera.pitch).toBeCloseTo(15.2);
-    for (let i = 0; i < 20; i++) frame!();
+    frame!();
+    frame!();
+    position[2] += 1;
+    frame!();
+    expect(tag.visible).toBe(false);
+    for (let i = 0; i < 80; i++) frame!();
     expect(camera.yaw).toBeCloseTo(90);
     expect(camera.pitch).toBeCloseTo(20);
-    const [x, y] = calls.pop() as number[];
-    expect(x).toBeCloseTo(-135);
-    expect(y).toBeCloseTo(20);
-    // Across north the camera takes the short way round.
+    expect(position[0]).toBeCloseTo(-110*Math.cos(20*Math.PI/180));
+    expect(position[1]).toBeCloseTo(21.8);
     events.qr_view({eye:1, yaw:350, pitch:20});
-    for (let i = 0; i < 20; i++) frame!();
+    for (let i = 0; i < 80; i++) frame!();
     events.qr_view({eye:1, yaw:10, pitch:20});
     frame!();
     expect(camera.yaw).toBeCloseTo(2);
@@ -63,7 +83,7 @@ test("Panorama maps normalized coordinates to orders, shots and camera updates",
     expect(calls.pop()).toEqual(["qr_shoot",{target:42}]);
     target = false;
     events.qr_point({...point,shot:1});
-    expect(calls).toHaveLength(0);
+    expect(calls.pop()).toEqual(["qr_shoot",{target:-1}]);
     events.qr_view({eye:0, yaw:0});
     expect(calls.pop()).toEqual(52);
     expect(camera.pitch).toBe(60);

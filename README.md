@@ -1,8 +1,10 @@
 # Quest Range
 
-**Installing from GitHub** — Open the cloned repository in Codex and ask it to “Build, install and verify Quest Range using AGENTS.md.” For a manual build, install the [.NET 9 SDK](https://dotnet.microsoft.com/download/dotnet/9.0), run `.\Pack.ps1` in PowerShell, and extract `out\Quest-Range-Windows-x64.zip`. Run `Quest Range.exe` with Steam running and the headset connected through Quest Link or Steam Link. The game appears on a flat screen in VR. In first-person view the head turns the Dota camera. Drow Ranger and Windranger shoot a bow; Juggernaut and other melee heroes strike by swinging. Head look and melee have not been tried in a headset yet.
+**Installing from GitHub** — Open the cloned repository in Codex and ask it to “Build, install and verify Quest Range using AGENTS.md.” For a manual build, install the [.NET 9 SDK](https://dotnet.microsoft.com/download/dotnet/9.0), run `.\Pack.ps1` in PowerShell, and extract `out\Quest-Range-Windows-x64.zip`. Run `Quest Range.exe` with Steam running and the headset connected through Quest Link or Steam Link. Tactical view uses a fixed screen. Press B for experimental sequential stereo. The client requires two validated views from the local addon. Headset comfort and physical controls are unverified.
 
-Локальная кастомка Dota 2 на карте `dota` и отдельный клиент Windows OpenXR для Quest Link или Steam Link. Игровой мир виден на одном плоском экране в VR. Руки, указка, лук и меч рисуются в 3D. В тактическом виде экран стоит на месте. В виде от первого лица поворот и наклон головы поворачивают камеру Доты, а экран следует за кадром с задержкой около 0,1 с. Камерой внутри игры управляет Panorama.
+Локальная кастомка Dota 2 на карте `dota` и клиент OpenXR для Quest Link или Steam Link. В тактическом виде игра на экране. По B Panorama по очереди сдвигает камеру влево и вправо у головы героя. Метка сверху кодирует глаз, номер пары и масштаб проекции. Клиент сверяет порядок кадров, интервал до 100 мс и горизонтальное смещение деталей сцены. Шейдер выводит каждый ракурс в свой глаз. Через 200 мс без подтверждённой пары появится WAITING FOR STEREO. Вернуться к карте можно кнопкой B.
+
+Ракурсы сняты в разное время, при движении возможна рассинхронизация. Поле зрения ограничено камерой игры, по краям может быть темно. Поворот головы управляет направлением камеры. Наклоны корпуса и индивидуальное межзрачковое расстояние не учитываются. В кадр могут попадать части модели и анимации самого героя. Отдельных рук, повторяющих положение контроллеров, в этом режиме нет.
 
 ## Запуск из ZIP
 
@@ -26,7 +28,9 @@
 | RT у правого плеча | Взять стрелу и удерживать |
 | Поднести правую руку к левой, развести, отпустить RT | Выстрел по врагу под прицелом в радиусе атаки |
 | A вблизи | Быстрый натяг на 6 с, откат 30 с. Брать следующую стрелу можно сразу у левой руки. У героя ближнего боя — 6 с ударов каждые 0,25 с |
-| Взмах мечом в правой руке или левым кулаком | Удар героя ближнего боя по врагу ближе всего к центру взгляда в радиусе атаки |
+| Взмах правой рукой или левым кулаком | Удар героя ближнего боя по врагу ближе всего к центру взгляда в радиусе атаки |
+
+Полоса показывает время до следующей атаки по таймеру кастомки. READY — можно бить, EARLY — взмах раньше срока, NO TARGET — нет цели, OUT OF RANGE — вне дальности выстрела. При оглушении или разоружении появится причина блокировки. Взмах можно повторить после замедления или смены направления.
 
 Быстрый натяг — отдельная механика кастомки. Штатные способности, закупка и выбор героя остаются на клавиатуре и мыши. Выстрел и удар мечом используют атаку героя по цели. У стрелы нет отдельной баллистики.
 
@@ -63,6 +67,6 @@ LuaRuntime().execute('dofile("Checks/addon.lua")')
 '@ | uv run -
 ```
 
-Тест захвата создаёт своё цветное окно и проверяет пиксель на GPU. При запущенной кастомке `dotnet run --project Checks -c Release -- --game` проверяет ответ Lua и кадр самой Доты без шлема. JS и Lua отдельно проверяются с имитацией API движка. Эти проверки не измеряют задержку или комфорт в шлеме.
+Тест захвата создаёт своё цветное окно и проверяет пиксель на GPU. Для проверки стереопар выбери героя ближнего боя на локальной карте, закрой VR-клиент и выполни `dotnet run --project Checks -c Release -- --stereo`. Тест на 8 секунд включает камеру и считает принятые пары. При запущенной кастомке `dotnet run --project Checks -c Release -- --game` проверяет ответ Lua и кадр самой Доты без шлема. JS и Lua отдельно проверяются с имитацией API движка. Эти проверки не измеряют задержку или комфорт в шлеме.
 
 [Локальный запуск карты](https://moddota.com/scripting-introduction) · [Протокол VConsole2](https://github.com/Reino-Doce/dota-workshop-mcp/blob/main/src/dota/vconsole-protocol.ts) · [StereoKit](https://stereokit.net/Pages/StereoKit/SKSettings.html)

@@ -8,20 +8,32 @@ sealed class Stage
     readonly Workshop link;
     readonly Material material = Material.Unlit.Copy();
     readonly Bow bow = new();
-    readonly Props props = new();
+    readonly Capture capture;
+    readonly Material stereo = StereoMaterial();
     readonly Look look = new();
     readonly Swing blade = new(Swing.Blade), fist = new(Swing.Fist);
-    readonly Queue<Vec3> trail = new();
     readonly float aspect;
     Panel panel;
-    double moveAt, flashUntil;
+    double moveAt;
     bool moving, pressed, turning, eye;
-    int hero;
+    int displayed;
     static readonly Color32 Gold = new(255, 190, 77, 255);
     static readonly Color32 Cyan = new(66, 243, 222, 255);
 
-    public Stage(Tex texture, Workshop link)
+    internal static Material StereoMaterial()
     {
+        using var data = typeof(Stage).Assembly.GetManifestResourceStream("Stereo.sks")
+            ?? throw new InvalidDataException("Missing stereo shader");
+        var bytes = new byte[data.Length];
+        data.ReadExactly(bytes);
+        var shader = Shader.FromMemory(bytes) ?? throw new InvalidDataException("Invalid stereo shader");
+        return new Material(shader) { FaceCull = Cull.None, DepthWrite = false };
+    }
+
+    public Stage(Capture capture, Workshop link)
+    {
+        this.capture = capture;
+        var texture = capture.Texture;
         this.link = link;
         aspect = (float)texture.Width / texture.Height;
         material[MatParamName.DiffuseTex] = texture;
@@ -41,7 +53,7 @@ sealed class Stage
     void Recenter()
     {
         if (!look.Reset(Input.Head)) return;
-        panel = look.Place(0, Look.Level, aspect);
+        panel = look.Map(aspect);
         bow.Reset();
     }
 
@@ -50,7 +62,6 @@ sealed class Stage
         bow.Reset();
         blade.Reset();
         fist.Reset();
-        trail.Clear();
     }
 
     void StopMoving()
@@ -70,15 +81,37 @@ sealed class Stage
         return $"{hands}    /    {timer}    /    B  MAP";
     }
 
+    static void AttackMeter(Attack attack, Pose head)
+    {
+        long now = Environment.TickCount64;
+        int ms = attack.Remaining(now);
+        bool denied = attack.Lock != "Free" || attack.Result is "Miss" or "Range" || (ms > 0 && attack.Result == "Early");
+        Color32 tint = denied ? new Color32(255, 100, 78, 255) : ms == 0 ? Cyan : Gold;
+        float fill = ms == 0 ? 1 : 1 - (float)ms / attack.PeriodMs;
+        var at = head.position + head.Forward * 1.15f - head.Up * .205f;
+        var facing = Quat.LookAt(Vec3.Zero, -head.Forward, head.Up);
+        var span = head.Right * .22f;
+        var start = at - span * .5f;
+        Lines.Add(start, start + span, new Color32(22, 26, 31, 255), .012f);
+        if (fill > .001f)
+        {
+            var front = start - head.Forward * .004f;
+            Lines.Add(front, front + span * fill, tint, .007f);
+        }
+        var textColor = new Color(tint.r / 255f, tint.g / 255f, tint.b / 255f);
+        Text.Add(attack.Label(now), Matrix.TRS(at + head.Up * .024f, facing, 1.1f), textColor);
+    }
+
     public void Draw(State state)
     {
         var right = Input.Controller(Handed.Right);
         var left = Input.Controller(Handed.Left);
-        if (state.Hero != hero && state.Hero > 0) props.Dress(hero = state.Hero);
         if (state.Eye != eye)
         {
             // Lua resets the head angles when the view changes. Start from the current gaze.
             eye = state.Eye;
+            Input.HandVisible(Handed.Left, !eye);
+            Input.HandVisible(Handed.Right, !eye);
             ResetHands();
             Recenter();
         }
@@ -90,15 +123,47 @@ sealed class Stage
             else Recenter();
         }
         if (panel.Width == 0) return;
+        bool tracked = right.IsTracked && left.IsTracked;
+        if (right.IsTracked && right.IsX2JustPressed)
+        {
+            StopMoving();
+            link.Send("view");
+            return;
+        }
+        var head = Input.Head;
+        var status = Status(state, tracked, bow.Phase);
         if (eye)
         {
-            if (look.Step(Input.Head.Forward, Time.Total) is string command) link.Send(command);
-            panel = look.Follow(Time.Total, aspect);
+            if (look.Step(head.Forward, Time.Total) is string command) link.Send(command);
+            var pairs = capture.Stereo;
+            var facing = Quat.LookAt(Vec3.Zero, -head.Forward, head.Up);
+            if (!pairs.Fresh(Capture.Now))
+            {
+                Text.Add("WAITING FOR STEREO    /    B  MAP", Matrix.TRS(head.position + head.Forward, facing, 1));
+                ResetHands();
+                StopMoving();
+                return;
+            }
+            if (displayed != pairs.Count)
+            {
+                stereo["leftEye"] = capture.Left;
+                stereo["rightEye"] = capture.Right;
+                stereo["lens"] = new Vec4(pairs.Focal, pairs.Focal * aspect, 0, 0);
+                displayed = pairs.Count;
+            }
+            Mesh.Quad.Draw(stereo, Matrix.T(head.position + head.Forward));
+            // Aim rays use the same angular scale as the two camera projections.
+            float width = Look.Distance / pairs.Focal;
+            panel = new Panel(head.position + head.Forward * Look.Distance, head.Right, head.Up, head.Forward,
+                width, width / aspect);
+            AttackMeter(state.Attack, head);
+            Text.Add(status, Matrix.TRS(head.position + head.Forward * 1.15f - head.Up * .24f, facing, .82f));
         }
-        var face = panel.Facing;
-        Mesh.Quad.Draw(material, Matrix.TRS(panel.Center, face, new Vec3(panel.Width, panel.Height, 1)));
-        bool tracked = right.IsTracked && left.IsTracked;
-        Text.Add(Status(state, tracked, bow.Phase), Matrix.TRS(panel.Center + panel.Up * (panel.Height / 2 + .07f), face, 2.1f));
+        else
+        {
+            Mesh.Quad.Draw(material, Matrix.TRS(panel.Center, panel.Facing, new Vec3(panel.Width, panel.Height, 1)));
+            Text.Add(status, Matrix.TRS(panel.Center + panel.Up * (panel.Height / 2 + .07f), panel.Facing, 2.1f));
+        }
         if (!tracked)
         {
             ResetHands();
@@ -106,7 +171,6 @@ sealed class Stage
             StopMoving();
             return;
         }
-        if (right.IsX2JustPressed) link.Send("view");
         if (state.Eye && right.IsX1JustPressed) link.Send("rapid");
         var turn = Stick(right);
         if (state.Eye && !turning && Math.Abs(turn.x) > .7f)
@@ -130,7 +194,7 @@ sealed class Stage
 
         if (state.Eye && state.Kind == Kind.Blade)
         {
-            Melee(left, right, state);
+            Melee(left, right);
             pressed = right.trigger > .25f;
             return;
         }
@@ -146,6 +210,7 @@ sealed class Stage
         }
         if (right.trigger > .7f) pressed = true;
         if (right.trigger < .25f) pressed = false;
+        if (fire && aim == null && state.Eye) link.Send("miss");
         if (aim is Vec2 uv)
         {
             var point = panel.Point(uv);
@@ -162,30 +227,19 @@ sealed class Stage
         var ahead = Vec3.Cross(Vec3.Up, side);
         var shoulder = head.position + side * .21f - Vec3.Up * .13f - ahead * .07f;
         bool rapid = state.Rapid > 0;
-        props.Quiver(shoulder, rapid);
         var l = left.pose.position;
         var r = right.pose.position;
         var delta = l - r;
         bool fire = bow.Step(right.trigger, (r - shoulder).Magnitude < .24f, delta.Magnitude, rapid);
-        props.Bow(left.pose, bow.Phase == Phase.Draw ? r : null, rapid);
-        if (bow.Phase == Phase.Arrow) props.Arrow(r, right.pose.Forward, rapid);
-        if (bow.Phase == Phase.Draw && delta.Magnitude > .01f) props.Arrow(r, delta.Normalized, rapid);
+        if (bow.Phase == Phase.Draw) Lines.Add(r, l, rapid ? Gold : Cyan, .002f);
         return (fire, (fire || bow.Phase == Phase.Draw) ? panel.Intersect(l, delta) : null);
     }
 
-    void Melee(Controller left, Controller right, State state)
+    void Melee(Controller left, Controller right)
     {
         float dt = Math.Max(Time.Stepf, 1f / 240);
-        var tip = Props.SwordTip(right.pose);
-        bool hit = blade.Step(tip, dt) | fist.Step(left.pose.position, dt);
-        if (hit)
-        {
-            link.Send("swing");
-            flashUntil = Time.Total + .15;
-        }
-        trail.Enqueue(tip);
-        while (trail.Count > 10) trail.Dequeue();
-        Props.Trail(trail.ToArray(), blade.Speed);
-        props.Sword(right.pose, Time.Total < flashUntil || state.Rapid > 0);
+        var tip = right.pose.position + right.pose.Forward * .88f;
+        bool swing = blade.Step(tip, dt) | fist.Step(left.pose.position, dt);
+        if (swing) link.Send("swing");
     }
 }

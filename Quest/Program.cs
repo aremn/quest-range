@@ -31,7 +31,7 @@ static class Program
                     if (!SK.Initialize(new SKSettings { appName = "Quest Range check", mode = AppMode.Offscreen,
                         noFlatscreenFallback = true, logFilter = LogLevel.Warning }))
                         throw new IOException("Не удалось запустить рендер StereoKit.");
-                    try { Console.WriteLine("StereoKit D3D11    OK"); }
+                    try { Stage.StereoMaterial(); Console.WriteLine("StereoKit D3D11 + stereo shader    OK"); }
                     finally { SK.Shutdown(); }
                 }
                 string root = Setup.Locate(null, interactive);
@@ -83,11 +83,11 @@ static class Program
             try
             {
                 using var screen = new Capture(window);
-                var stage = new Stage(screen.Texture, link);
+                var stage = new Stage(screen, link);
                 while (SK.Step(() =>
                 {
-                    screen.Update();
                     var state = link.Poll();
+                    screen.Update(state?.Eye == true);
                     if (screen.Ready && state != null) stage.Draw(state);
                 })) { }
             }

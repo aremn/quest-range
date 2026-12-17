@@ -73,23 +73,30 @@ id=1
 cmd(nil,"view")
 assert(event[1] == "qr_point")
 cmd(nil,"ping","5")
-assert(printed == "QUEST_RANGE 5 0 0 0 0 1", printed)
+assert(printed == "QUEST_RANGE 5 0 0 0 0 1 0 0 Free Idle", printed)
 id=21
 cmd(nil,"view")
 -- Facing east: the first-person view starts at yaw 270.
 assert(event[1] == "qr_view" and event[2].eye == 1 and event[2].yaw == 270 and event[2].pitch == 8)
 cmd(nil,"ping","6")
-assert(printed == "QUEST_RANGE 6 1 0 0 1 21", printed)
+assert(printed == "QUEST_RANGE 6 1 0 0 1 21 0 0 Free Idle", printed)
+cmd(nil,"miss")
+assert(printed:match("Free Miss$"), printed)
 cmd(nil,"shot","0.3","0.2")
 assert(event[2].shot == 1)
 local shot = { PlayerID=0, target=99 }
 shoot(nil, { PlayerID=1, target=99 })
 distance=700
 shoot(nil, shot)
+assert(printed:match("Free Range$"), printed)
+shoot(nil,{PlayerID=0,target=-1})
+assert(printed:match("Free Miss$"), printed)
 assert(hits == 0)
 distance=200
 shoot(nil, shot)
+assert(printed:match("1500 1500 Free Attack$"), printed)
 shoot(nil, shot)
+assert(printed:match("1500 1500 Free Early$"), printed)
 assert(hits == 1 and projectile == true)
 cmd(nil, "rapid")
 shoot(nil, shot)
@@ -133,12 +140,15 @@ assert(hits == 4)
 cmd(nil, "view")
 assert(event[2].eye == 1 and event[2].yaw == 0)
 cmd(nil,"ping","7")
-assert(printed == "QUEST_RANGE 7 1 0 11 2 8", printed)
+assert(printed == "QUEST_RANGE 7 1 0 11 2 8 0 1500 Free Idle", printed)
 shoot(nil, shot)
 assert(hits == 4)
 cmd(nil, "swing")
 assert(hits == 5 and struck == ahead and projectile == false and gestures == ACT_DOTA_ATTACK and reach == 270)
+assert(printed:match("1500 1500 Free Attack$"), printed)
+time=20.5
 cmd(nil, "swing")
+assert(printed:match("1000 1500 Free Early$"), printed)
 assert(hits == 5)
 time=22
 cmd(nil, "look", "180", "8")
@@ -151,14 +161,17 @@ assert(hits == 6)
 cmd(nil, "look", "0", "8")
 enemies = { unit(0, 120, true) }
 cmd(nil, "swing")
+assert(printed:match("Free Miss$"), printed)
 assert(hits == 6)
 enemies = { ahead }
 disarmed = true
 cmd(nil, "swing")
+assert(printed:match("Disarmed Idle$"), printed)
 assert(hits == 6)
 disarmed, time = false, 40
 cmd(nil, "rapid")
 cmd(nil, "swing")
+assert(printed:match("250 250 Free Attack$"), printed)
 time=40.3
 cmd(nil, "swing")
 assert(hits == 8)

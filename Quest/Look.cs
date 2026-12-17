@@ -3,17 +3,12 @@ using static System.FormattableString;
 
 namespace QuestRange;
 
-// First-person head look. The head turns the Dota camera, and the flat screen
-// follows the angle that the captured frame most likely shows, so the world
-// stays put while a new frame is on its way.
 sealed class Look
 {
     public const float Level = 8, Lowest = 0, Highest = 55, Distance = 1.8f, Width = 3.1f;
-    // Command to Lua, server tick, Panorama camera, render, window capture.
-    public const double Lag = .1, Interval = .025;
-    readonly Queue<(double At, float Yaw, float Pitch)> sent = new();
+    public const double Interval = .025;
     Vec3 anchor = Vec3.Forward, pivot;
-    float yaw, pitch = Level, shownYaw, shownPitch = Level;
+    float yaw, pitch = Level;
     double nextAt;
 
     public float Pitch => pitch;
@@ -39,9 +34,8 @@ sealed class Look
         if (flat.Magnitude < .1f) return false;
         anchor = flat.Normalized;
         pivot = head.position;
-        sent.Clear();
-        yaw = shownYaw = 0;
-        this.pitch = shownPitch = pitch;
+        yaw = 0;
+        this.pitch = pitch;
         nextAt = 0;
         return true;
     }
@@ -54,35 +48,20 @@ sealed class Look
         yaw = y;
         pitch = p;
         nextAt = now + Interval;
-        sent.Enqueue((now, y, p));
         return Invariant($"look {y:F1} {p:F1}");
     }
 
-    public Panel Follow(double now, float aspect)
-    {
-        while (sent.Count > 0 && sent.Peek().At <= now - Lag)
-            (_, shownYaw, shownPitch) = sent.Dequeue();
-        return Place(shownYaw, shownPitch, aspect);
-    }
-
-    public Panel Place(float yawDegrees, float pitchDegrees, float aspect)
-    {
-        float a = yawDegrees * MathF.PI / 180, t = (pitchDegrees - Level) * MathF.PI / 180;
-        var flat = new Vec3(anchor.x * MathF.Cos(a) + anchor.z * MathF.Sin(a), 0,
-            anchor.z * MathF.Cos(a) - anchor.x * MathF.Sin(a));
-        var forward = flat * MathF.Cos(t) - Vec3.Up * MathF.Sin(t);
-        var up = Vec3.Up * MathF.Cos(t) + flat * MathF.Sin(t);
-        return new Panel(pivot + forward * Distance - up * .12f, Vec3.Cross(flat, Vec3.Up), up, forward,
-            Width, Width / aspect);
-    }
+    public Panel Map(float aspect) => new(
+        pivot + anchor * Distance - Vec3.Up * .12f,
+        Vec3.Cross(anchor, Vec3.Up), Vec3.Up, anchor, Width, Width / aspect);
 }
 
 // A fast swing of a tracked point. Two fast frames in a row start a strike, so a
-// single tracking jump does not. The point has to slow down before the next one.
+// single tracking jump does not. Re-arm on rest or a reversal.
 sealed class Swing(float strike)
 {
     public const float Blade = 3.2f, Fist = 2.4f, Rest = 1f;
-    Vec3 last;
+    Vec3 last, direction;
     bool has, armed = true;
     int fast;
 
@@ -94,6 +73,7 @@ sealed class Swing(float strike)
         armed = true;
         fast = 0;
         Speed = 0;
+        direction = Vec3.Zero;
     }
 
     public bool Step(Vec3 point, float dt)
@@ -104,7 +84,14 @@ sealed class Swing(float strike)
             has = true;
             return false;
         }
-        Speed = Vec3.Distance(point, last) / dt;
+        var delta = point - last;
+        Speed = delta.Magnitude / dt;
+        if (Speed >= strike && Vec3.Dot(delta, direction) < -.5f * delta.Magnitude)
+        {
+            armed = true;
+            fast = 0;
+        }
+        if (Speed >= strike) direction = delta.Normalized;
         last = point;
         fast = Speed >= strike ? fast + 1 : 0;
         if (Speed < Rest) armed = true;

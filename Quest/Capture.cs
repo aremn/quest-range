@@ -94,6 +94,12 @@ sealed class Capture : IDisposable
     readonly int left, top;
     readonly Windows.Graphics.SizeInt32 size;
     public readonly Tex Texture = new(TexType.ImageNomips, TexFormat.Bgra32);
+    readonly Tex sample = new(TexType.ImageNomips, TexFormat.Bgra32);
+    Tex pending = new(TexType.ImageNomips, TexFormat.Bgra32);
+    public Tex Left { get; private set; } = new(TexType.ImageNomips, TexFormat.Bgra32);
+    public Tex Right { get; } = new(TexType.ImageNomips, TexFormat.Bgra32);
+    public Stereo Stereo { get; } = new();
+    public static long Now => (long)(Stopwatch.GetTimestamp() * (1000.0 / Stopwatch.Frequency));
     public bool Ready { get; private set; }
     public Capture(nint window)
     {
@@ -114,7 +120,8 @@ sealed class Capture : IDisposable
             top = origin.Y - bounds.Top;
             if (left < 0 || top < 0 || left + client.Right > size.Width || top + client.Bottom > size.Height)
                 throw new IOException("Game viewport exceeds the captured frame.");
-            Texture.SetSize(client.Right, client.Bottom);
+            foreach (var tex in new[] { Texture, Left, Right, pending }) tex.SetSize(client.Right, client.Bottom);
+            sample.SetSize(client.Right, Stereo.Rows);
         }
         finally { SetThreadDpiAwarenessContext(previous); }
         pool = Direct3D11CaptureFramePool.CreateFreeThreaded(device,
@@ -123,8 +130,9 @@ sealed class Capture : IDisposable
         session.StartCapture();
     }
 
-    public unsafe void Update()
+    public unsafe void Update(bool stereo = false)
     {
+        if (!stereo) Stereo.Reset();
         using var frame = pool.TryGetNextFrame();
         if (frame == null)
         {
@@ -141,7 +149,27 @@ sealed class Capture : IDisposable
             // ID3D11DeviceContext::CopySubresourceRegion, slot 46 in d3d11.h.
             int* box = stackalloc int[] { left, top, 0, left + Texture.Width, top + Texture.Height, 1 };
             var copy = (delegate* unmanaged[Stdcall]<nint,nint,int,int,int,int,nint,int,int*,void>)(*(nint**)context)[46];
-            copy(context, Texture.GetNativeSurface(), 0, 0, 0, 0, texture, 0, box);
+            if (!stereo) copy(context, Texture.GetNativeSurface(), 0, 0, 0, 0, texture, 0, box);
+            else
+            {
+                for (int i = 0; i < Stereo.Rows; i++)
+                {
+                    box[1] = top + (i == 0 ? Texture.Height / 200 : (i + 2) * Texture.Height / 10);
+                    box[4] = box[1] + 1;
+                    copy(context, sample.GetNativeSurface(), 0, 0, i, 0, texture, 0, box);
+                }
+                var rows = sample.GetColorData<Color32>();
+                var tag = Stamp.Decode(rows.AsSpan(0, Texture.Width));
+                long time = (long)frame.SystemRelativeTime.TotalMilliseconds;
+                bool accepted = Stereo.Accept(tag, rows, time);
+                if (accepted || tag is { Right: false })
+                {
+                    box[1] = top;
+                    box[4] = top + Texture.Height;
+                    copy(context, (accepted ? Right : pending).GetNativeSurface(), 0, 0, 0, 0, texture, 0, box);
+                    if (accepted) (Left, pending) = (pending, Left);
+                }
+            }
             sinceFrame.Restart();
             Ready = true;
         }
