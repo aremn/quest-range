@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net9.0-windows10.0.22621.0</TargetFramework>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+  <ItemGroup>
+    <FrameworkReference Update="Microsoft.NETCore.App" RuntimeFrameworkVersion="9.0.23" Condition="'$(SelfContained)' == 'true'" />
+    <EmbeddedResource Include="../game/dota_addons/quest_range/addoninfo.txt;../game/dota_addons/quest_range/scripts/vscripts/addon_game_mode.lua;../content/dota_addons/quest_range/panorama/layout/custom_game/*.xml;../content/dota_addons/quest_range/panorama/scripts/custom_game/quest_range.js">
+      <LogicalName>addon/%(Filename)%(Extension)</LogicalName>
+    </EmbeddedResource>
+    <InternalsVisibleTo Include="Checks" />
+    <PackageReference Include="StereoKit" Version="0.3.11" />
+  </ItemGroup>
+</Project>
