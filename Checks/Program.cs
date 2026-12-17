@@ -187,13 +187,21 @@ static class Checks
             var stage = new Stage(capture, link);
             if (!state.Eye) link.Send("view");
             var timer = Stopwatch.StartNew();
-            int frames = 0, fresh = 0, shown = 0;
+            int frames = 0, fresh = 0, shown = 0, stationary = 0;
+            double nextLook = 4;
             while (timer.Elapsed.TotalSeconds < 8)
             {
                 SK.Step(() => {
                     var current = link.Poll()!;
                     capture.Update(current.Eye);
                     if (!capture.Ready || !current.Eye) return;
+                    double t = timer.Elapsed.TotalSeconds;
+                    if (!state.Eye && t >= nextLook)
+                    {
+                        if (nextLook == 4) stationary = shown;
+                        nextLook = t + .025;
+                        link.Send(FormattableString.Invariant($"look {20*Math.Sin(t-4):F1} {18-10*Math.Cos(t-4):F1}"));
+                    }
                     frames++;
                     if (capture.Stereo.Fresh(Capture.Now)) fresh++;
                     if (capture.Stereo.Count != shown)
@@ -215,7 +223,9 @@ static class Checks
                 });
                 Thread.Sleep(2);
             }
-            Console.WriteLine($"Stereo in 8s: {shown} pairs, {fresh}/{frames} fresh steps");
+            Console.WriteLine($"Stereo in 8s: {shown}/{capture.Stereo.Candidates} pairs, {fresh}/{frames} fresh steps");
+            if (!state.Eye)
+                Check(stationary > 0 && shown > stationary, $"stationary {stationary}, moving gaze {shown-stationary}");
             Check(shown >= 3 && fresh > 0, "confirmed stereo from Dota");
         }
         finally

@@ -95,6 +95,7 @@ sealed class Capture : IDisposable
     readonly Windows.Graphics.SizeInt32 size;
     public readonly Tex Texture = new(TexType.ImageNomips, TexFormat.Bgra32);
     readonly Tex sample = new(TexType.ImageNomips, TexFormat.Bgra32);
+    Color32[] rows, saved;
     Tex pending = new(TexType.ImageNomips, TexFormat.Bgra32);
     public Tex Left { get; private set; } = new(TexType.ImageNomips, TexFormat.Bgra32);
     public Tex Right { get; } = new(TexType.ImageNomips, TexFormat.Bgra32);
@@ -122,6 +123,8 @@ sealed class Capture : IDisposable
                 throw new IOException("Game viewport exceeds the captured frame.");
             foreach (var tex in new[] { Texture, Left, Right, pending }) tex.SetSize(client.Right, client.Bottom);
             sample.SetSize(client.Right, Stereo.Rows);
+            rows = new Color32[client.Right * Stereo.Rows];
+            saved = new Color32[rows.Length];
         }
         finally { SetThreadDpiAwarenessContext(previous); }
         pool = Direct3D11CaptureFramePool.CreateFreeThreaded(device,
@@ -130,15 +133,22 @@ sealed class Capture : IDisposable
         session.StartCapture();
     }
 
-    public unsafe void Update(bool stereo = false)
+    public void Update(bool stereo = false)
     {
         if (!stereo) Stereo.Reset();
-        using var frame = pool.TryGetNextFrame();
-        if (frame == null)
+        // Both slots may be occupied if the desktop refreshes faster than OpenXR.
+        for (int i = 0; i < 2; i++)
         {
-            if (sinceFrame.Elapsed.TotalSeconds > 5) throw new IOException("Dota capture stopped.");
-            return;
+            using var frame = pool.TryGetNextFrame();
+            if (frame == null) break;
+            ReadFrame(frame, stereo);
         }
+        if (sinceFrame.Elapsed.TotalSeconds > 5)
+            throw new IOException("Захват остановился. Разверни окно Dota 2, выбери его и перезапусти Quest Range.");
+    }
+
+    unsafe void ReadFrame(Direct3D11CaptureFrame frame, bool stereo)
+    {
         if (frame.ContentSize.Width != size.Width || frame.ContentSize.Height != size.Height)
             throw new IOException("Window resized. Restart Quest Range after resizing Dota.");
         using var surface = frame.Surface;
@@ -154,11 +164,11 @@ sealed class Capture : IDisposable
             {
                 for (int i = 0; i < Stereo.Rows; i++)
                 {
-                    box[1] = top + (i == 0 ? Texture.Height / 200 : (i + 2) * Texture.Height / 10);
+                    box[1] = top + (i == 0 ? Texture.Height / 200 : i * Texture.Height / Stereo.Rows);
                     box[4] = box[1] + 1;
                     copy(context, sample.GetNativeSurface(), 0, 0, i, 0, texture, 0, box);
                 }
-                var rows = sample.GetColorData<Color32>();
+                sample.GetColorData(ref rows);
                 var tag = Stamp.Decode(rows.AsSpan(0, Texture.Width));
                 long time = (long)frame.SystemRelativeTime.TotalMilliseconds;
                 bool accepted = Stereo.Accept(tag, rows, time);
@@ -168,6 +178,7 @@ sealed class Capture : IDisposable
                     box[4] = top + Texture.Height;
                     copy(context, (accepted ? Right : pending).GetNativeSurface(), 0, 0, 0, 0, texture, 0, box);
                     if (accepted) (Left, pending) = (pending, Left);
+                    else (rows, saved) = (saved, rows);
                 }
             }
             sinceFrame.Restart();

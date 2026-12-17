@@ -33,11 +33,12 @@ readonly record struct Stamp(bool Right, int Value)
 
 sealed class Stereo
 {
-    public const int Rows = 5;
+    public const int Rows = 9;
     Stamp? pending;
     long leftTime, acceptedAt;
     Color32[]? left;
     public int Count { get; private set; }
+    public int Candidates { get; private set; }
     public float Focal { get; private set; }
     public bool Fresh(long now) => Focal > 0 && now - acceptedAt is >= 0 and <= 200;
     public void Reset()
@@ -59,8 +60,9 @@ sealed class Stereo
         }
         var expected = pending;
         pending = null;
-        if (expected?.Value != stamp.Value || time - leftTime is <= 0 or > 100 ||
-            !Disparity(left!, rows)) return false;
+        if (expected?.Value != stamp.Value || time - leftTime is <= 0 or > 100) return false;
+        Candidates++;
+        if (!Disparity(left!, rows)) return false;
         acceptedAt = time;
         Focal = stamp.Focal;
         Count++;
@@ -74,7 +76,7 @@ sealed class Stereo
         int width = a.Length / Rows, positive = 0, negative = 0;
         int radius = Math.Clamp(width / 40, 4, 64);
         for (int y = 1; y < Rows; y++)
-        for (int x = width / 6; x + 48 < width * 5 / 6; x += Math.Max(48, width / 20))
+        for (int x = width / 15; x + 48 < width * 14 / 15; x += Math.Max(48, width / 20))
         {
             int at = y * width + x, best = int.MaxValue, shift = 0, zero = 0, opposite = int.MaxValue;
             for (int d = -radius; d <= radius; d++)
