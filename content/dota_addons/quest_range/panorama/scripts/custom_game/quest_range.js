@@ -60,6 +60,7 @@
 
     const root = $.GetContextPanel(), BAR_WIDTH = 64, BAR_HEIGHT = 8;
     const bars = {};
+    let lastAlive = null, dead = false;
     function setBars(ids) {
         for (const key in bars) {
             if (ids.indexOf(key) < 0) {
@@ -91,7 +92,8 @@
             const p = Entities.IsValidEntity(id) && Entities.IsAlive(id) && Entities.IsEnemy(id)
                 && Entities.GetAbsOrigin(id);
             if (!p) { bar.panel.visible = false; continue; }
-            const z = p[2] + Entities.GetHealthBarOffset(id);
+            // Overhead offsets include space for the top-down HUD. Keep the bar close to the model.
+            const z = p[2] + Math.min(Entities.GetHealthBarOffset(id), Entities.IsHero(id) ? 155 : 110);
             const x = Game.WorldToScreenX(p[0], p[1], z), y = Game.WorldToScreenY(p[0], p[1], z);
             bar.panel.visible = x > 0 && y > h * .04 && x < w && y < h;
             if (!bar.panel.visible) continue;
@@ -107,7 +109,15 @@
     function tick(id) {
         if (!eye || id !== loop) return;
         $.Schedule(0, function () { tick(id); });
-        const p = Entities.GetAbsOrigin(hero());
+        const unit = hero();
+        const alive = Entities.IsValidEntity(unit) && Entities.IsAlive(unit);
+        if (alive) {
+            const origin = Entities.GetAbsOrigin(unit);
+            lastAlive = origin && origin.slice();
+            if (dead) applied = null; // Do not integrate the old elevation into the respawn.
+        }
+        dead = !alive;
+        const p = lastAlive;
         if (!p) { tag.visible = false; applied = null; return; }
         const c = GameUI.GetCameraPosition();
         if (applied) {
@@ -140,6 +150,8 @@
         yaw = e.yaw;
         pitch = typeof e.pitch === "number" ? e.pitch : 8;
         if (eye === wasEye) return;
+        lastAlive = null;
+        dead = false;
         const ui = DotaDefaultUIElement_t;
         [ui.DOTA_DEFAULT_UI_ACTION_PANEL, ui.DOTA_DEFAULT_UI_ACTION_MINIMAP, ui.DOTA_DEFAULT_UI_INVENTORY_PANEL,
             ui.DOTA_DEFAULT_UI_TOP_BAR, ui.DOTA_DEFAULT_UI_QUICK_STATS, ui.DOTA_DEFAULT_UI_INVENTORY_QUICKBUY,

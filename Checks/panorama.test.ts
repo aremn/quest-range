@@ -30,6 +30,7 @@ test("Panorama drives the first-person camera, stamps its pose and maps tactical
     const bars: { style: Record<string, string>, visible: boolean, DeleteAsync(): void }[] = [];
     let removed = false;
     let origin: number[] | undefined = [10, 20, 100];
+    let alive = true;
     let hud = true;
     let frame: (() => void) | undefined;
     let target = false;
@@ -61,9 +62,9 @@ test("Panorama drives the first-person camera, stamps its pose and maps tactical
         GameEvents: {
             Subscribe(name: string, fn: (data: object) => void) { events[name] = fn; },
         },
-        Entities: { IsEnemy: () => true, IsAlive: () => true, IsValidEntity: () => true,
+        Entities: { IsEnemy: () => true, IsAlive: (id: number) => id !== 52 || alive, IsHero: () => false, IsValidEntity: () => true,
             GetAbsOrigin: (id: number) => id === 77 ? [10, 320, 100] : origin,
-            GetHealthBarOffset: () => 100, GetHealthPercent: () => 42 },
+            GetHealthBarOffset: () => 240, GetHealthPercent: () => 42 },
         PlayerOrderIssuer_t: { DOTA_ORDER_ISSUER_PASSED_UNIT_ONLY: 2 },
         dotaunitorder_t: { DOTA_UNIT_ORDER_ATTACK_TARGET: 4, DOTA_UNIT_ORDER_MOVE_TO_POSITION: 1 },
         Game: { WorldToScreenX: (x: number, y: number, z: number) => project(x, y, z)[0],
@@ -117,7 +118,7 @@ test("Panorama drives the first-person camera, stamps its pose and maps tactical
     expect(bars[0].style.width).toBe("64px");
     const [left, top] = bars[0].style.position.split(" ").map(parseFloat);
     expect((left + 32) * .75).toBeCloseTo(W / 2);
-    expect((top + 8) * .75).toBeCloseTo(project(10, 320, 200)[1]);
+    expect((top + 8) * .75).toBeCloseTo(project(10, 320, 210)[1]);
     expect(bars[1].style.width).toBe("42%");
     pose = decode(cells);
 
@@ -150,6 +151,18 @@ test("Panorama drives the first-person camera, stamps its pose and maps tactical
     calls.length = 0;
     events.qr_focus({});
     expect(calls).toHaveLength(0);
+
+    for (let i = 0; i < 30; i++) frame!();
+    alive = false;
+    origin = [500, 500, -600];
+    const standing = position();
+    for (let i = 0; i < 180; i++) frame!();
+    expect(position()).toEqual(standing);
+    alive = true;
+    origin = [50, 60, 100];
+    frame!();
+    expect(position()[0]).toBeCloseTo(50);
+    expect(position()[2]).toBeCloseTo(240);
 
     // No hero, no stamp: the headset keeps its last frames.
     origin = undefined;

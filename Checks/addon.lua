@@ -203,6 +203,10 @@ assert(hits == 6, "crouching lowers the eye")
 lean, hits, time = { 0, 0, 0 }, 5, 24
 -- Sweeping over a creep far down the lane: seen, but out of reach, and does not spoil hitting a close enemy in the same swing.
 enemies = { far }
+hero.IsAlive = no
+across(601, -15)
+assert(printed:match("Dead Idle 0$") and hits == 5, "no range feedback after death")
+hero.IsAlive = yes
 across(6, -15)
 assert(hits == 5 and printed:match("Free Range 0$"), printed)
 enemies = { ahead, far }

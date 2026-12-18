@@ -201,6 +201,9 @@ local function input(_, action, ...)
         return report(hero, now)
     end
     if not hero then return end
+    if (action == "blade" or action == "shot") and lock(hero) ~= "Free" then
+        return report(hero, now, "Idle")
+    end
     -- From the map view only: replacing the hero resets the first-person camera.
     if action == "hero" and not view and args[1] and args[1]:match("^[a-z_]+$") then
         return pick(hero, "npc_dota_hero_" .. args[1])
