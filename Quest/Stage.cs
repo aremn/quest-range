@@ -229,7 +229,7 @@ sealed class Stage : IDisposable
         if (world == null) return false;
         bool drawn = world.Submit();
         // A covered game window stops rendering. Bring it back without taking the headset off.
-        if (world.Age > 1.5 && !capture.Focused && Time.Total >= focusAt)
+        if (world.Stalled && !capture.Focused && Time.Total >= focusAt)
         {
             capture.Focus();
             focusAt = Time.Total + 1;
@@ -297,7 +297,12 @@ sealed class Stage : IDisposable
         if (!stereo)
         {
             capture.Update();
-            if (!capture.Ready) return;
+            if (!capture.Ready)
+            {
+                ResetHands();
+                StopMoving();
+                return;
+            }
         }
         var status = Status(state, tracked, bow.Phase);
         var facing = Quat.LookAt(Vec3.Zero, -head.Forward, head.Up);

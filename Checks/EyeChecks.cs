@@ -84,6 +84,13 @@ static unsafe class EyeChecks
     public static void Math3D()
     {
         TestDisplayClock();
+        WorldLayer.CheckWait(0);
+        try
+        {
+            WorldLayer.CheckWait(1);
+            throw new Exception("timed out swapchain image was accepted");
+        }
+        catch (TimeoutException) { Console.WriteLine("PASS XR_TIMEOUT_EXPIRED prevents texture copy"); }
         var look = new Look();
         var head = new Pose(new Vec3(.3f, 1.6f, -.2f), Quat.Identity);
         look.Enter(head, 0);

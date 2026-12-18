@@ -116,8 +116,8 @@ internal sealed unsafe class WorldLayer : IDisposable
         if (result < 0) throw new IOException($"{call} failed: XrResult {result}.");
     }
 
-    // Seconds since a new pair arrived.
-    public double Age => Time.Total - shownAt;
+    // Stop submitting a frozen world and let Stage suspend input.
+    public bool Stalled => Time.Total - shownAt > 1.5;
 
     // First person starts: drop the pairs of the last visit.
     public void Enter()
@@ -189,7 +189,7 @@ internal sealed unsafe class WorldLayer : IDisposable
             shown = id;
             shownAt = Time.Total;
         }
-        if (shown == 0) return false;
+        if (shown == 0 || Stalled) return false;
         Backend.OpenXR.AddCompositionLayer(new XrProjectionLayer
         {
             Type = 35, Space = Backend.OpenXR.Space, ViewCount = 2, Views = (nint)views
@@ -199,7 +199,11 @@ internal sealed unsafe class WorldLayer : IDisposable
 
     void CreateSwapchain()
     {
-        if (swapchain != 0) destroy(swapchain);
+        if (swapchain != 0)
+        {
+            Check(destroy(swapchain), "xrDestroySwapchain");
+            swapchain = 0;
+        }
         (width, height) = (pairs.Width, pairs.Height);
         var info = new XrSwapchainCreateInfo
         {
@@ -218,13 +222,20 @@ internal sealed unsafe class WorldLayer : IDisposable
         Console.WriteLine($"Стерео {width}x{height} на глаз.");
     }
 
+    internal static void CheckWait(int result)
+    {
+        // XR_TIMEOUT_EXPIRED is positive. The image is still unavailable.
+        if (result == 1) throw new TimeoutException("xrWaitSwapchainImage timed out after 1 s.");
+        Check(result, "xrWaitSwapchainImage");
+    }
+
     void Copy(nint texture)
     {
         var info = new XrImageInfo { Type = 55 };
         uint index = 0;
         Check(acquire(swapchain, &info, &index), "xrAcquireSwapchainImage");
-        info = new XrImageInfo { Type = 56, Timeout = long.MaxValue };
-        Check(wait(swapchain, &info), "xrWaitSwapchainImage");
+        info = new XrImageInfo { Type = 56, Timeout = 1_000_000_000 };
+        CheckWait(wait(swapchain, &info));
         // ID3D11DeviceContext::CopySubresourceRegion (46).
         var copy = (delegate* unmanaged[Stdcall]<nint, nint, uint, uint, uint, uint, nint, uint, int*, void>)(*(nint**)context)[46];
         for (uint eye = 0; eye < 2; eye++) copy(context, targets[index], eye, 0, 0, 0, texture, eye, null);
