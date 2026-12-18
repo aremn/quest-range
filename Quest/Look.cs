@@ -11,7 +11,7 @@ sealed class Look
     public const float Level = 8, Lowest = 0, Highest = 55, Distance = 1.8f, Width = 3.1f;
     // Panorama places the first-person eye this high above the hero origin. It matches a 1.6 m eye.
     public const float Eye = 140, UnitsPerMeter = Eye / 1.6f;
-    public const double Interval = .025;
+    public const double Interval = 1.0 / 60;
     Vec3 anchor = Vec3.Forward, pivot;
     float sentYaw = float.NaN, sentPitch;
     double nextAt;
@@ -74,10 +74,11 @@ sealed class Look
     public string? Step(Vec3 forward, double now)
     {
         float y = CameraYaw(forward), p = CameraPitch(forward);
-        if (now < nextAt || (Math.Abs(Delta(y, sentYaw)) < .35f && Math.Abs(p - sentPitch) < .35f)) return null;
+        if (now + 1e-6 < nextAt || (Math.Abs(Delta(y, sentYaw)) < .35f && Math.Abs(p - sentPitch) < .35f)) return null;
         sentYaw = y;
         sentPitch = p;
-        nextAt = now + Interval;
+        // Keep the 60 Hz phase across 72/90 Hz XR ticks. Do not replay missed poses after a pause.
+        nextAt = nextAt > 0 && now - nextAt < Interval ? nextAt + Interval : now + Interval;
         return Invariant($"look {y:F1} {p:F1}");
     }
 

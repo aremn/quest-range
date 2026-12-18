@@ -15,6 +15,10 @@ sealed class Stage
     readonly Material map = Material.Unlit.Copy();
     readonly Dictionary<Tex, Material> views = [];
     readonly Mesh plane, bladeMesh = BuildBladeMesh();
+    readonly Dictionary<int, HeroRig> rigs = LoadHeroes();
+    internal static Dictionary<int, HeroRig> LoadHeroes() => Roster.Where(h => h.Id is 8 or 6 or 21)
+        .ToDictionary(h => h.Id, h => new HeroRig(Path.Combine(AppContext.BaseDirectory, "Heroes", h.Name + ".glb")));
+    HeroRig? rig;
     readonly Material steel = Lit(new Color(.82f, .85f, .9f)), brass = Lit(new Color(.8f, .6f, .25f)),
         leather = Lit(new Color(.28f, .17f, .1f));
     readonly Bow bow = new();
@@ -42,7 +46,7 @@ sealed class Stage
     }
 
     // Camera-space image plane: x right, y up, one unit ahead. The top strip holds the pose stamp and top icons.
-    static Mesh Plane(float aspect)
+    internal static Mesh Plane(float aspect)
     {
         const float crop = .036f;
         (float U, float V)[] corners = [(0, crop), (1, crop), (1, 1), (0, 1)];
@@ -148,7 +152,7 @@ sealed class Stage
         string skill = state.Kind == Kind.Blade ? "FRENZY" : "RAPID";
         string timer = state.Rapid > 0 ? $"{skill}   {state.Rapid}s"
             : state.Cooldown > 0 ? $"{skill} IN {state.Cooldown}s" : $"A  {skill}";
-        string hands = state.Kind == Kind.Blade ? "CUT THROUGH THE ENEMY" : state.Rapid > 0 ? "DRAW AT BOW" : phase.ToString().ToUpperInvariant();
+        string hands = state.Kind == Kind.Blade ? "CUT THROUGH THE ENEMY" : phase == Phase.Draw ? "DRAW" : "RT AT STRING";
         return $"{hands}    /    {timer}    /    B  MAP";
     }
 
@@ -214,6 +218,14 @@ sealed class Stage
         var right = Input.Controller(Handed.Right);
         var left = Input.Controller(Handed.Left);
         var head = Input.Head;
+        var current = state.Eye ? rigs.GetValueOrDefault(state.Hero) : null;
+        if (current != rig)
+        {
+            rig = current;
+            Input.HandVisible(Handed.Left, rig == null);
+            Input.HandVisible(Handed.Right, rig == null);
+            ResetHands();
+        }
         if (state.Eye != eye)
         {
             // Lua turns the camera to the hero's facing. Start the room anchor from the current gaze.
@@ -248,12 +260,16 @@ sealed class Stage
             }
             if (Math.Abs(turn.x) < .3f) turning = false;
         }
+        // Send the current head pose before WGC's synchronous D3D11 Map can stall this thread.
+        if (eye && entered && !toggleView && look.Step(head.Forward, Time.Total) is string command)
+            link.Send(command);
+        capture.Update();
+        if (!capture.Ready) return;
         var status = Status(state, tracked, bow.Phase);
         var facing = Quat.LookAt(Vec3.Zero, -head.Forward, head.Up);
         if (eye)
         {
             if (!entered) return;
-            if (!toggleView && look.Step(head.Forward, Time.Total) is string command) link.Send(command);
             if (DrawFrames(head.position) == 0)
             {
                 Text.Add("WAITING FOR GAME    /    B  MAP", Matrix.TRS(head.position + head.Forward, facing, 1));
@@ -294,6 +310,7 @@ sealed class Stage
         }
         else StopMoving();
 
+        rig?.Hands(left.pose, right.pose, head);
         if (eye && state.Kind == Kind.Blade)
         {
             Melee(right, head, state.Attack);
@@ -348,18 +365,20 @@ sealed class Stage
         var r = right.pose.position;
         var delta = l - r;
         bool atShoulder = (r - shoulder).Magnitude < .24f;
-        bool fire = bow.Step(right.trigger, atShoulder, delta.Magnitude, rapid);
+        var archer = rigs[state.Hero];
+        bool atString = Bow.AtString(l, left.pose.ToMatrix().Transform(archer.StringCenter), r);
+        bool fire = bow.Step(right.trigger, atShoulder, delta.Magnitude, rapid, atString);
         bool drawing = bow.Phase == Phase.Draw && delta.Magnitude > .05f;
-        DrawBow(left, drawing ? r : null);
+        archer.Bow(left.pose, drawing ? r : null, atString);
         if (bow.Phase == Phase.Empty && !rapid)
             Lines.Add(shoulder, shoulder - Vec3.Up * .26f, atShoulder ? Gold : new Color32(110, 74, 42, 200), .045f);
         if (bow.Phase == Phase.Arrow)
-            DrawArrow(r, right.aim.Forward, rapid);
+            archer.Arrow(r, right.aim.Forward);
         Vec3? aimDir = null;
         if (drawing || (fire && delta.Magnitude > .05f))
         {
             var dir = delta.Normalized;
-            if (drawing) DrawArrow(r, dir, rapid || bow.Primed);
+            if (drawing) archer.Arrow(r, dir);
             FramePose? newest = capture.Posed > 0 ? capture.Frames().First().Pose : null;
             var hit = look.AimPoint(newest, l, dir, head.position, Screen);
             aimDir = hit - head.position;
@@ -379,29 +398,7 @@ sealed class Stage
         return (fire, aimDir);
     }
 
-    // The grip sits in the left hand and the limbs curve back toward the archer. The string follows a drawing right hand.
-    internal void DrawBow(Controller left, Vec3? nock)
-    {
-        var grip = left.pose;
-        var bend = left.aim.Forward;
-        Vec3 Limb(float s) => grip.position + grip.Forward * (s * .52f) - bend * (.14f * s * s);
-        for (int i = 0; i < 12; i++)
-            Lines.Add(Limb(i / 6f - 1), Limb((i + 1) / 6f - 1), new Color32(120, 78, 40, 255), .016f);
-        Lines.Add(grip.position - grip.Forward * .07f, grip.position + grip.Forward * .07f, new Color32(72, 44, 24, 255), .026f);
-        Vec3 top = Limb(1), bottom = Limb(-1);
-        var middle = nock ?? (top + bottom) * .5f;
-        Lines.Add(top, middle, new Color32(230, 230, 220, 255), .0025f);
-        Lines.Add(middle, bottom, new Color32(230, 230, 220, 255), .0025f);
-    }
-
-    static void DrawArrow(Vec3 nock, Vec3 dir, bool bright)
-    {
-        var tip = nock + dir * .72f;
-        var shaft = bright ? Gold : new Color32(195, 165, 115, 255);
-        Lines.Add(nock, tip, shaft, .007f);
-        Lines.Add(tip, tip + dir * .05f, new Color32(215, 225, 235, 255), .012f);
-        Lines.Add(nock, nock + dir * .09f, Cyan, .016f);
-    }
+    internal void DrawBow(Controller left, Vec3? nock) => rigs[6].Bow(left.pose, nock, false);
 
     // The handle runs along -Z of the grip pose, out of the top of the fist. The edge points along +Y.
     internal void DrawSword(Pose grip, Attack attack)
@@ -420,9 +417,11 @@ sealed class Stage
     void Melee(Controller right, Pose head, Attack attack)
     {
         var grip = right.pose;
-        DrawSword(grip, attack);
+        if (rig != null) rig.Sword(grip);
+        else DrawSword(grip, attack);
         var hilt = grip.position + grip.Forward * Blade.Grip;
         var tip = hilt + grip.Forward * Blade.Length;
+        if (rig != null) tip = grip.ToMatrix().Transform(rig.Tip);
         float dt = Math.Max(Time.Stepf, 1f / 240);
         bool active = blade.Step(hilt, tip, dt, out var lastHilt, out var lastTip);
         if (active)

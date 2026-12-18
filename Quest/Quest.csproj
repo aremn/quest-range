@@ -13,7 +13,10 @@
     <EmbeddedResource Include="../game/dota_addons/quest_range/addoninfo.txt;../game/dota_addons/quest_range/scripts/vscripts/addon_game_mode.lua;../content/dota_addons/quest_range/panorama/layout/custom_game/*.xml;../content/dota_addons/quest_range/panorama/scripts/custom_game/quest_range.js">
       <LogicalName>addon/%(Filename)%(Extension)</LogicalName>
     </EmbeddedResource>
+    <EmbeddedResource Include="../game/dota_addons/quest_range/scripts/vscripts/vr_modifiers.lua" LogicalName="addon/vr_modifiers.lua" />
     <InternalsVisibleTo Include="Checks" />
+    <Content Include="../out/Heroes/*.glb" Link="Heroes/%(Filename)%(Extension)"
+             CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
     <PackageReference Include="StereoKit" Version="0.3.11" />
   </ItemGroup>
 </Project>

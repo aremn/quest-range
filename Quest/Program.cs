@@ -32,7 +32,13 @@ static class Program
                     if (!SK.Initialize(new SKSettings { appName = "Quest Range check", mode = AppMode.Offscreen,
                         noFlatscreenFallback = true, logFilter = LogLevel.Warning }))
                         throw new IOException("Не удалось запустить рендер StereoKit.");
-                    try { Console.WriteLine($"StereoKit D3D11    OK"); }
+                    try
+                    {
+                        Console.WriteLine("StereoKit D3D11    OK");
+                        var heroes = Stage.LoadHeroes();
+                        Assets.BlockForPriority(int.MaxValue);
+                        Console.WriteLine($"VR models    {heroes.Count} loaded");
+                    }
                     finally { SK.Shutdown(); }
                 }
                 string root = Setup.Locate(null, interactive);
@@ -117,8 +123,7 @@ static class Program
                         focusAt = Time.Total + .5;
                     }
                     var state = link!.Poll();
-                    screen!.Update();
-                    if (screen.Ready && state != null) stage.Draw(state);
+                    if (state != null) stage.Draw(state);
                 }
                 catch (Exception e)
                 {

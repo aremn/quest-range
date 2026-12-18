@@ -55,6 +55,48 @@
         return value > 0.05 && value < 0.95 ? value : 0;
     }
 
+    const bars = {};
+    function setBars(ids) {
+        for (const key in bars) {
+            if (ids.indexOf(key) < 0) {
+                bars[key].panel.DeleteAsync(0);
+                delete bars[key];
+            }
+        }
+        ids.forEach(function (key) {
+            if (bars[key]) return;
+            const panel = $.CreatePanel("Panel", $.GetContextPanel(), "");
+            panel.visible = false;
+            panel.style.width = "46px";
+            panel.style.height = "5px";
+            panel.style.backgroundColor = "#16121eee";
+            panel.style.border = "1px solid #16121e";
+            const fill = $.CreatePanel("Panel", panel, "");
+            fill.style.height = "100%";
+            fill.style.backgroundColor = "#fa6152";
+            bars[key] = { panel: panel, fill: fill };
+        });
+    }
+    GameEvents.Subscribe("qr_bars", function (e) {
+        if (eye) setBars(e.ids ? String(e.ids).split(",") : []);
+    });
+    function placeBars() {
+        const w = Game.GetScreenWidth(), h = Game.GetScreenHeight();
+        for (const key in bars) {
+            const id = Number(key), bar = bars[key];
+            const p = Entities.IsValidEntity(id) && Entities.IsAlive(id) && Entities.IsEnemy(id)
+                && Entities.GetAbsOrigin(id);
+            if (!p) { bar.panel.visible = false; continue; }
+            const z = p[2] + Entities.GetHealthBarOffset(id);
+            const x = Game.WorldToScreenX(p[0], p[1], z), y = Game.WorldToScreenY(p[0], p[1], z);
+            bar.panel.visible = x > 0 && y > h * .04 && x < w && y < h;
+            if (!bar.panel.visible) continue;
+            bar.panel.style.position = (100*x/w) + "% " + (100*y/h) + "% 0px";
+            bar.panel.style.transform = "translateX(-50%)";
+            bar.fill.style.width = clamp(Entities.GetHealthPercent(id), 0, 100) + "%";
+        }
+    }
+
     // Every frame: stamp the pose the engine renders with now (set on the previous frame),
     // then aim the camera at the eye of the hidden hero for the next frame.
     function tick(id) {
@@ -68,13 +110,17 @@
             if (value) focal = focal ? focal + (value - focal) * 0.1 : value;
             if (focal) stamp({ seq: applied.seq, yaw: applied.yaw, pitch: applied.pitch, focal: focal });
         }
+        placeBars();
         const f = forward(yaw, pitch);
         GameUI.SetCameraYaw(yaw);
         GameUI.SetCameraPitchMin(pitch);
         GameUI.SetCameraPitchMax(pitch);
         GameUI.SetCameraPositionFromLateralLookAtPosition(p[0] + f[0] * REACH, p[1] + f[1] * REACH);
-        const gain = applied ? 0.5 : 1.0;
-        offset = clamp(offset + (p[2] + EYE - c[2]) * gain, -512, 512);
+        // Cancel the vertical component of the camera boom on the same frame as pitch.
+        const previousZ = applied ? forward(applied.yaw, applied.pitch)[2] : f[2];
+        const error = p[2] + EYE - c[2];
+        const correction = !applied ? error : Math.abs(error) < .15 ? 0 : error * .32;
+        offset = clamp(offset + correction + REACH * (f[2] - previousZ), -512, 512);
         GameUI.SetCameraLookAtPositionHeightOffset(offset);
         applied = { seq: seq, yaw: yaw, pitch: pitch };
         seq = (seq + 1) & 255;
@@ -104,7 +150,7 @@
         applied = null;
         tag.visible = false;
         if (eye) tick(++loop);
-        else GameUI.MoveCameraToEntity(hero());
+        else { setBars([]); GameUI.MoveCameraToEntity(hero()); }
     });
 
     GameEvents.Subscribe("qr_focus", function () {
