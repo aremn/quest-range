@@ -55,7 +55,26 @@ internal sealed unsafe class WorldLayer : IDisposable
     nint[] targets = [];
     ulong swapchain, first, shown;
     int width, height;
-    long lastTime, period = 11_111_111;
+    readonly DisplayClock clock = new();
+
+    internal sealed class DisplayClock
+    {
+        const long InitialPeriod = 11_111_111; // 90 Hz until two measured intervals agree
+        long lastTime, previous, period = InitialPeriod;
+
+        public long Predict(long time)
+        {
+            long step = time - lastTime;
+            if (lastTime == 0 || step is <= 5_000_000 or >= 25_000_000) step = 0;
+            // Require two consecutive intervals within 1% before changing cadence.
+            // A missed refresh or a late frame followed by catch-up cannot set the period.
+            if (step != 0 && Math.Abs(step - previous) <= step / 100)
+                period = (step + previous) / 2;
+            previous = step;
+            lastTime = time;
+            return time + 2 * period;
+        }
+    }
     double shownAt = Time.Total;
 
     public WorldLayer(NativePoseBridge bridge)
@@ -116,10 +135,7 @@ internal sealed unsafe class WorldLayer : IDisposable
     // Time still holds the display time of the previous frame while the app draws the next one.
     public void Publish(Look look)
     {
-        long time = Backend.OpenXR.Time, step = time - lastTime;
-        if (step is > 5_000_000 and < 25_000_000) period = step;
-        lastTime = time;
-        var info = new XrViewLocateInfo { Type = 6, Configuration = 2, DisplayTime = time + 2 * period, Space = Backend.OpenXR.Space };
+        var info = new XrViewLocateInfo { Type = 6, Configuration = 2, DisplayTime = clock.Predict(Backend.OpenXR.Time), Space = Backend.OpenXR.Space };
         var state = new XrViewState { Type = 11 };
         var eyes = stackalloc XrView[2];
         eyes[0] = eyes[1] = new XrView { Type = 7 };

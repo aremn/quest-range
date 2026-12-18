@@ -27,8 +27,41 @@ static unsafe class EyeChecks
             new Vec3(cr * sp * cy + sr * sy, cr * sp * sy - sr * cy, cr * cp));
     }
 
+    static void TestDisplayClock()
+    {
+        var clock = new WorldLayer.DisplayClock();
+        long time = 10_000_000_000;
+        clock.Predict(time);
+        foreach (int hz in new[] { 90, 120, 72, 80 })
+        {
+            long period = 1_000_000_000 / hz;
+            void ExpectLead(long interval, string scenario)
+            {
+                time += interval;
+                long lead = clock.Predict(time) - time;
+                Check(lead == 2 * period, $"{hz} Hz {scenario}: predicted {lead} ns ahead, expected {2 * period}");
+            }
+
+            clock.Predict(time += period);
+            ExpectLead(period, "rate change after two intervals");
+            ExpectLead(period, "steady");
+            ExpectLead(period + 2_000_000, "2 ms late");
+            ExpectLead(period - 2_000_000, "catch-up");
+            ExpectLead(period, "recovered");
+            ExpectLead(period, "steady");
+            ExpectLead(2 * period, "one missed refresh");
+            ExpectLead(period, "after miss");
+            ExpectLead(3 * period, "two missed refreshes");
+            ExpectLead(period, "after two misses");
+            ExpectLead(2 * period, "alternating misses");
+            ExpectLead(0, "duplicate timestamp");
+            ExpectLead(1_000_000_000, "long pause");
+        }
+    }
+
     public static void Math3D()
     {
+        TestDisplayClock();
         var look = new Look();
         var head = new Pose(new Vec3(.3f, 1.6f, -.2f), Quat.Identity);
         look.Enter(head, 0);
