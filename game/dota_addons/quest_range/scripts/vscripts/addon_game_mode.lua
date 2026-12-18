@@ -59,7 +59,11 @@ local function ready(hero, now)
 end
 
 local function attack(hero, target, now, projectile)
-    period = now < rapidUntil and (projectile and 0.18 or 0.25) or hero:GetSecondsPerAttack(false)
+    if projectile then
+        period = now < rapidUntil and 0.18 or hero:GetSecondsPerAttack(false)
+    else
+        period = now < rapidUntil and 0.11 or 0.16
+    end
     nextShot = now + period
     hero:FaceTowards(target:GetAbsOrigin())
     hero:StartGesture(ACT_DOTA_ATTACK)
@@ -150,7 +154,7 @@ local function pick(hero, name)
         if new.SetForwardVector and fwd then new:SetForwardVector(fwd) end
         UTIL_Remove(old)
         local now = GameRules:GetGameTime()
-        nextShot, period = now, 0
+        if kind(hero) == 1 then nextShot, period = now, 0 end
         send("qr_focus", {})
         report(new, now, "Idle")
     end, playerID)

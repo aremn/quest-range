@@ -179,16 +179,17 @@ blade(3, 40, 30, -40, 90, 100, -30, -40, 30, -40, -90, 100, 500)
 assert(hits == 4, "malformed blade ignored")
 across(3, -30)
 assert(hits == 5 and struck == ahead and projectile == false and gestures == ACT_DOTA_ATTACK and reach == 150 + 24 + 1200)
-assert(printed:match("1500 1500 Free Attack 0$"), printed)
-time=20.2
+assert(printed:match("160 160 Free Attack 0$"), printed)
+time=20.05
 across(3, -30)
 assert(hits == 5 and printed:match("Attack 0$"), "one strike per swing")
-time=20.5
+time=20.08
 across(4, -30)
-assert(printed:match("1000 1500 Free Early 0$"), printed)
+assert(printed:match("%d+ 160 Free Early 0$"), printed)
+time=20.2
 across(4, -30)
 assert(hits == 5)
-time=22
+time=20.21
 -- Blade held high: its points cover the sky above the creep.
 blade(5, 40, 30, 30, 90, 100, 60, -40, 30, 30, -90, 100, 60)
 assert(hits == 5)
@@ -223,7 +224,7 @@ assert(hits == 6)
 disarmed, time = false, 40
 cmd(nil, "rapid")
 across(9, -30)
-assert(printed:match("250 250 Free Attack 0$"), printed)
+assert(printed:match("110 110 Free Attack 0$"), printed)
 time=40.3
 across(10, -30)
 assert(hits == 8)

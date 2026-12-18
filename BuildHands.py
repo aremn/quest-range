@@ -143,4 +143,3 @@ if __name__ == "__main__":
     for hero, prefix in [("juggernaut", "juggernaut"), ("drow_ranger", "drow"), ("windrunner", "windranger")]:
         with TemporaryDirectory() as tmp:
             build(Path(sys.argv[1]), Path(tmp), hero, prefix)
-

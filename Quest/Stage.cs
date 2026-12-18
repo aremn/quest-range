@@ -311,7 +311,9 @@ sealed class Stage : IDisposable
                 StopMoving();
                 return;
             }
-            AttackMeter(state.Attack, head);
+            if (state.Kind == Kind.Bow) AttackMeter(state.Attack, head);
+            else if (state.Attack.Lock != "Free" || state.Attack.Result == "Range")
+                Text.Add(state.Attack.Label(Environment.TickCount64), Matrix.TRS(head.position + head.Forward * 1.15f - head.Up * .18f, facing, 1));
             Text.Add(status, Matrix.TRS(head.position + head.Forward * 1.15f - head.Up * .24f, facing, .82f));
         }
         else
@@ -438,8 +440,8 @@ sealed class Stage : IDisposable
     internal void DrawSword(Pose grip, Attack attack)
     {
         Matrix Part(float along, Vec3 size) => Matrix.TRS(grip.position + grip.Forward * along, grip.orientation, size);
-        bool struck = attack.Result == "Attack", early = attack.Result == "Early";
-        steel[MatParamName.ColorTint] = struck ? new Color(.45f, 1.4f, 1.3f) : early ? new Color(1.3f, .45f, .35f) : new Color(.84f, .87f, .92f);
+        bool struck = attack.Result == "Attack";
+        steel[MatParamName.ColorTint] = struck ? new Color(.45f, 1.4f, 1.3f) : new Color(.84f, .87f, .92f);
         Mesh.Cube.Draw(brass, Part(-.11f, new Vec3(.038f, .038f, .032f)));
         Mesh.Cube.Draw(leather, Part(-.026f, new Vec3(.028f, .028f, .148f)));
         Mesh.Cube.Draw(brass, Part(Blade.Grip, new Vec3(.036f, .17f, .024f)));

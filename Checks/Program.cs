@@ -259,7 +259,8 @@ static class Checks
         // The hero faces east (Dota yaw 270). The head looks along the anchor, then 45 degrees left.
         Check(look.Enter(new Pose(new Vec3(0, 1.6f, 0), Quat.Identity), 270), "first person anchored on gaze");
         Check(look.Step(Vec3.Forward, 0) == "look 270.0 8.0", "first look along the hero");
-        Check(look.Step(Vec3.Forward, 1) == null, "no command while still");
+        Check(look.Step(Vec3.Forward, .1) == null, "no command before refresh");
+        Check(look.Step(Vec3.Forward, .25) == "look 270.0 8.0", "refresh stationary gaze");
         Check(look.Step(new Vec3(-1, 0, -1), 1) == "look 315.0 8.0", "look left raises yaw");
         Check(look.Step(new Vec3(-1, 0, 0), 1.01) == null, "look rate limited");
         foreach (int hz in new[] { 72, 90, 120 })
@@ -277,7 +278,7 @@ static class Checks
         look.Turn(1);
         Check(look.Body == 240 && look.Step(new Vec3(-1, 0, -1), 1.01) == "look 285.0 8.0", "snap turn lowers yaw and sends immediately");
         look.Recenter(new Pose(new Vec3(0, 1.6f, 0), Quat.LookDir(new Vec3(-1, 0, -1))));
-        Check(Near(look.Body, 285) && look.Step(new Vec3(-1, 0, -1), 3) == null, "recenter keeps the camera");
+        Check(Near(look.Body, 285) && look.Step(new Vec3(-1, 0, -1), 1.1) == null, "recenter keeps the camera");
 
         // Frames land where Dota rendered them. Yaw 285 is straight along the new anchor.
         var anchor = look.Anchor;
@@ -315,6 +316,8 @@ static class Checks
         Check(!Move(9) && !Move(.5f), "single tracking jump ignored");
         Check(!Move(5) && Move(5) && blade.Id == 1 && Move(5) && Move(2) && blade.Id == 1, "swing holds one id");
         Check(!Move(.5f) && !Move(.2f) && !Move(5) && Move(5) && blade.Id == 2, "rest starts a new swing");
+        Check(!Move(-5) && Move(-5) && blade.Id == 3, "fast return cut without a rest frame");
+        Check(!Move(0) && !Move(0) && blade.Id == 3, "holding still cannot strike again");
         blade.Step(at, at, dt, out var lastHilt, out _);
         Check(Near(lastHilt, at), "previous blade reported for the sweep");
         blade.Reset();

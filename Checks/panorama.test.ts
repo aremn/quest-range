@@ -50,7 +50,7 @@ test("Panorama drives the first-person camera, stamps its pose and maps shots an
         return depth <= 0 ? [-1, -1] : [W / 2 + F * W * dot(right) / depth, H / 2 - F * W * dot(up) / depth];
     }
     runInNewContext(source, {
-        $: { Msg() {}, GetContextPanel: () => ({ FindChildTraverse: () => tag }),
+        $: { Msg() {}, GetContextPanel: () => ({ actualuiscale_x: .75, actualuiscale_y: .75, FindChildTraverse: () => tag }),
             CreatePanel(_: string, parent: object) {
                 const panel = { style: {}, visible: false, DeleteAsync() { removed = true; } };
                 if (parent === tag) cells.push(panel);
@@ -116,7 +116,10 @@ test("Panorama drives the first-person camera, stamps its pose and maps shots an
     events.qr_bars({ ids: "77" });
     frame!();
     expect(bars[0].visible).toBe(true);
-    expect(bars[0].style.width).toBe("46px");
+    expect(bars[0].style.width).toBe("64px");
+    const [left, top] = bars[0].style.position.split(" ").map(parseFloat);
+    expect((left + 32) * .75).toBeCloseTo(W / 2);
+    expect((top + 8) * .75).toBeCloseTo(project(10, 320, 200)[1]);
     expect(bars[1].style.width).toBe("42%");
     pose = decode(cells);
 
@@ -137,6 +140,13 @@ test("Panorama drives the first-person camera, stamps its pose and maps shots an
     expect(pose.yaw).toBeCloseTo(359.5, 0);
     expect(pose.pitch).toBe(0);
     expect(position()[2]).toBeCloseTo(240, 1);
+
+    camera.pitch = 60;
+    frame!();
+    expect(tag.visible).toBe(false);
+    expect(camera.pitch).toBe(0);
+    frame!();
+    expect(tag.visible).toBe(true);
 
     // qr_focus is ignored in first person, and centers camera on hero in map view.
     calls.length = 0;
