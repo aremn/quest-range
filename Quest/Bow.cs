@@ -9,16 +9,18 @@ sealed class Bow
     public Phase Phase { get; private set; }
     public bool Primed => primed;
     bool held, primed;
+    float grabbed;
     public void Reset() { Phase = Phase.Empty; held = false; primed = false; }
 
-    // A fresh squeeze in the shoulder zone takes one arrow. Each release
-    // consumes it, even on a miss. Reacquiring tracking cannot fire a shot.
-    public bool Step(float trigger, bool atShoulder, float separation, bool rapid)
+    public static bool AtString(Vec3 grip, Vec3 center, Vec3 hand) =>
+        (center - hand).Magnitude <= .14f || (grip - hand).Magnitude <= .14f;
+
+    public bool Step(float trigger, bool atShoulder, float separation, bool rapid, bool atString)
     {
         if (!held && trigger >= 0.7f)
         {
             held = true;
-            if (atShoulder || (rapid && separation < 0.16f)) Phase = Phase.Arrow;
+            if (atShoulder) Phase = Phase.Arrow;
         }
         if (held && trigger < 0.25f)
         {
@@ -26,8 +28,12 @@ sealed class Bow
             Reset();
             return shot;
         }
-        if (Phase == Phase.Arrow && separation < 0.16f) Phase = Phase.Draw;
-        if (Phase == Phase.Draw && separation >= (rapid ? 0.22f : 0.40f)) primed = true;
+        if (held && atString && Phase != Phase.Draw)
+        {
+            Phase = Phase.Draw;
+            grabbed = separation;
+        }
+        if (Phase == Phase.Draw && separation >= Math.Max(grabbed + .07f, rapid ? .22f : .40f)) primed = true;
         return false;
     }
 }

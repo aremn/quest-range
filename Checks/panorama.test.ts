@@ -27,6 +27,8 @@ test("Panorama drives the first-person camera, stamps its pose and maps shots an
     const camera = { yaw: 0, pitch: 60, look: [0, 0], offset: 0, distance: 1200 };
     const tag = { visible: false };
     const cells: { style: Record<string, string> }[] = [];
+    const bars: { style: Record<string, string>, visible: boolean, DeleteAsync(): void }[] = [];
+    let removed = false;
     let origin: number[] | undefined = [10, 20, 100];
     let hud = true;
     let frame: (() => void) | undefined;
@@ -48,15 +50,22 @@ test("Panorama drives the first-person camera, stamps its pose and maps shots an
         return depth <= 0 ? [-1, -1] : [W / 2 + F * W * dot(right) / depth, H / 2 - F * W * dot(up) / depth];
     }
     runInNewContext(source, {
-        $: { Msg() {}, GetContextPanel: () => ({ FindChildTraverse: () => tag }),
-            CreatePanel() { const cell = { style: {} }; cells.push(cell); return cell; },
+        $: { Msg() {}, GetContextPanel: () => ({ actualuiscale_x: .75, actualuiscale_y: .75, FindChildTraverse: () => tag }),
+            CreatePanel(_: string, parent: object) {
+                const panel = { style: {}, visible: false, DeleteAsync() { removed = true; } };
+                if (parent === tag) cells.push(panel);
+                else bars.push(panel);
+                return panel;
+            },
             Schedule(_: number, fn: () => void) { frame = fn; } },
         Players: { GetPlayerHeroEntityIndex: () => 52, GetLocalPlayer: () => 0 },
         GameEvents: {
             Subscribe(name: string, fn: (data: object) => void) { events[name] = fn; },
             SendCustomGameEventToServer(name: string, data: object) { calls.push([name, data]); },
         },
-        Entities: { IsEnemy: () => true, IsAlive: () => true, GetAbsOrigin: () => origin },
+        Entities: { IsEnemy: () => true, IsAlive: () => true, IsValidEntity: () => true,
+            GetAbsOrigin: (id: number) => id === 77 ? [10, 320, 100] : origin,
+            GetHealthBarOffset: () => 100, GetHealthPercent: () => 42 },
         PlayerOrderIssuer_t: { DOTA_ORDER_ISSUER_PASSED_UNIT_ONLY: 2 },
         dotaunitorder_t: { DOTA_UNIT_ORDER_ATTACK_TARGET: 4, DOTA_UNIT_ORDER_MOVE_TO_POSITION: 1 },
         Game: { WorldToScreenX: (x: number, y: number, z: number) => project(x, y, z)[0],
@@ -104,11 +113,21 @@ test("Panorama drives the first-person camera, stamps its pose and maps shots an
     expect(pose.yaw).toBe(0);
     expect(pose.pitch).toBe(8);
     expect(pose.focal).toBeCloseTo(F, 2);
+    events.qr_bars({ ids: "77" });
+    frame!();
+    expect(bars[0].visible).toBe(true);
+    expect(bars[0].style.width).toBe("64px");
+    const [left, top] = bars[0].style.position.split(" ").map(parseFloat);
+    expect((left + 32) * .75).toBeCloseTo(W / 2);
+    expect((top + 8) * .75).toBeCloseTo(project(10, 320, 200)[1]);
+    expect(bars[1].style.width).toBe("42%");
+    pose = decode(cells);
 
     // Each frame stamps the pose set on the frame before: what the engine renders now.
     events.qr_view({ eye: 1, yaw: 90, pitch: 20 });
     const before = pose.seq;
     frame!();
+    expect(position()[2]).toBeCloseTo(240, 3);
     pose = decode(cells);
     expect([pose.seq, pose.yaw, pose.pitch]).toEqual([(before + 1) & 255, 0, 8]);
     frame!();
@@ -121,6 +140,13 @@ test("Panorama drives the first-person camera, stamps its pose and maps shots an
     expect(pose.yaw).toBeCloseTo(359.5, 0);
     expect(pose.pitch).toBe(0);
     expect(position()[2]).toBeCloseTo(240, 1);
+
+    camera.pitch = 60;
+    frame!();
+    expect(tag.visible).toBe(false);
+    expect(camera.pitch).toBe(0);
+    frame!();
+    expect(tag.visible).toBe(true);
 
     // qr_focus is ignored in first person, and centers camera on hero in map view.
     calls.length = 0;
@@ -153,6 +179,7 @@ test("Panorama drives the first-person camera, stamps its pose and maps shots an
     // Back to the map.
     calls.length = 0;
     events.qr_view({ eye: 0, yaw: 0 });
+    expect(removed).toBe(true);
     expect(calls.pop()).toEqual(52);
     expect(camera.pitch).toBe(60);
     expect(camera.distance).toBe(1200);

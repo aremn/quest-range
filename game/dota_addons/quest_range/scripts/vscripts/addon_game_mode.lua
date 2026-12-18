@@ -59,7 +59,11 @@ local function ready(hero, now)
 end
 
 local function attack(hero, target, now, projectile)
-    period = now < rapidUntil and (projectile and 0.18 or 0.25) or hero:GetSecondsPerAttack(false)
+    if projectile then
+        period = now < rapidUntil and 0.18 or hero:GetSecondsPerAttack(false)
+    else
+        period = now < rapidUntil and 0.11 or 0.16
+    end
     nextShot = now + period
     hero:FaceTowards(target:GetAbsOrigin())
     hero:StartGesture(ACT_DOTA_ATTACK)
@@ -149,10 +153,33 @@ local function pick(hero, name)
         if new.SetForwardVector and fwd then new:SetForwardVector(fwd) end
         UTIL_Remove(old)
         local now = GameRules:GetGameTime()
-        nextShot, period = now, 0
+        if kind(hero) == 1 then nextShot, period = now, 0 end
         send("qr_focus", {})
         report(new, now, "Idle")
     end, playerID)
+end
+
+-- Refresh visible targets on the 250 ms headset heartbeat. Restore native bars on exit.
+local bars = {}
+local function updateBars(hero)
+    local visible, ids = {}, {}
+    if view and hero then
+        local units = FindUnitsInRadius(hero:GetTeamNumber(), hero:GetAbsOrigin(), nil, 1600,
+            DOTA_UNIT_TARGET_TEAM_ENEMY, DOTA_UNIT_TARGET_HERO + DOTA_UNIT_TARGET_BASIC,
+            DOTA_UNIT_TARGET_FLAG_FOW_VISIBLE + DOTA_UNIT_TARGET_FLAG_NO_INVIS, FIND_CLOSEST, false)
+        for _, unit in ipairs(units) do
+            if not unit:HasModifier("modifier_qr_bar") then
+                unit:AddNewModifier(hero, nil, "modifier_qr_bar", {})
+            end
+            visible[unit] = true
+            ids[#ids+1] = unit:entindex()
+        end
+        send("qr_bars", { ids = table.concat(ids, ",") })
+    end
+    for unit in pairs(bars) do
+        if not visible[unit] and not unit:IsNull() then unit:RemoveModifierByName("modifier_qr_bar") end
+    end
+    bars = visible
 end
 
 local function input(_, action, ...)
@@ -162,7 +189,10 @@ local function input(_, action, ...)
     local x, y = tonumber(args[1]), tonumber(args[2])
     if action == "ping" and x then
         session = x
-        if view then hide(hero, true) end
+        if view then
+            hide(hero, true)
+            updateBars(hero)
+        end
         return report(hero, now)
     end
     if not hero then return end
@@ -176,6 +206,13 @@ local function input(_, action, ...)
         local f = hero:GetForwardVector()
         yaw = view and math.floor(math.deg(atan2(-f.x, f.y)) + 0.5) % 360 or 0
         hide(hero, view)
+        if view then
+            hero:Stop()
+            hero:AddNewModifier(hero, nil, "modifier_qr_manual", {})
+        else
+            hero:RemoveModifierByName("modifier_qr_manual")
+            updateBars(hero)
+        end
         camera()
         return report(hero, now, "Idle")
     end
@@ -235,6 +272,8 @@ end
 
 function Activate()
     if not IsInToolsMode() then return end
+    LinkLuaModifier("modifier_qr_manual", "vr_modifiers", LUA_MODIFIER_MOTION_NONE)
+    LinkLuaModifier("modifier_qr_bar", "vr_modifiers", LUA_MODIFIER_MOTION_NONE)
     PlayerResource:SetCustomTeamAssignment(playerID, DOTA_TEAM_GOODGUYS)
     GameRules:SetCustomGameSetupTimeout(0)
     GameRules:SetHeroSelectionTime(120)

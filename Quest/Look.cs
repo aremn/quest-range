@@ -14,7 +14,7 @@ sealed class Look
     public const double Interval = .025;
     Vec3 anchor = Vec3.Forward, pivot;
     float sentYaw = float.NaN, sentPitch;
-    double nextAt;
+    double nextAt, refreshAt;
 
     public float Body { get; private set; }
     public Vec3 Anchor => anchor;
@@ -70,14 +70,15 @@ sealed class Look
 
     public float CameraYaw(Vec3 forward) => Wrap(Body + Yaw(anchor, forward));
 
-    // A look command when the head moved far enough, at most every Interval seconds.
+    // Refresh a stationary pose too, so a missed final look cannot leave the camera stuck.
     public string? Step(Vec3 forward, double now)
     {
         float y = CameraYaw(forward), p = CameraPitch(forward);
-        if (now < nextAt || (Math.Abs(Delta(y, sentYaw)) < .35f && Math.Abs(p - sentPitch) < .35f)) return null;
+        if (now < nextAt || (now < refreshAt && Math.Abs(Delta(y, sentYaw)) < .35f && Math.Abs(p - sentPitch) < .35f)) return null;
         sentYaw = y;
         sentPitch = p;
         nextAt = now + Interval;
+        refreshAt = now + .25;
         return Invariant($"look {y:F1} {p:F1}");
     }
 
@@ -158,7 +159,7 @@ sealed class Look
 sealed class Blade
 {
     public const float Length = .85f, Grip = .06f, Strike = 2.2f, Rest = 1f;
-    Vec3 hilt, tip;
+    Vec3 hilt, tip, direction;
     bool has;
     int fast;
 
@@ -178,11 +179,19 @@ sealed class Blade
         lastHilt = hilt;
         lastTip = tip;
         bool had = has;
-        float speed = had && dt > 0 ? (newTip - tip).Magnitude / dt : 0;
+        var delta = newTip - tip;
+        float speed = had && dt > 0 ? delta.Magnitude / dt : 0;
         hilt = newHilt;
         tip = newTip;
         has = true;
         if (!had) return false;
+        // A quick reversal can skip the slow frame between two cuts.
+        if (Active && speed >= Rest && Vec3.Dot(direction, delta.Normalized) < -.5f)
+        {
+            Active = false;
+            fast = 0;
+        }
+        if (speed >= Rest) direction = delta.Normalized;
         fast = speed >= Strike ? fast + 1 : 0;
         if (!Active && fast >= 2)
         {

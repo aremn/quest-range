@@ -4,7 +4,13 @@ $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
 $cache = Join-Path $PSScriptRoot '.packages'
 $publish = Join-Path $PSScriptRoot 'out\single'
-$target = Join-Path $PSScriptRoot 'out\Quest-Range-Windows-x64.zip'
+$target = Join-Path $PSScriptRoot 'out\Quest-Range-Local.zip'
+$heroes = 'juggernaut', 'drow_ranger', 'windrunner'
+foreach ($hero in $heroes) {
+    if (!(Test-Path -LiteralPath "$PSScriptRoot\out\Heroes\$hero.glb")) {
+        throw 'Prepare local Workshop assets first: uv run BuildHands.py "$HOME/Downloads"'
+    }
+}
 dotnet publish "$PSScriptRoot\Quest\Quest.csproj" -c Release -r win-x64 --self-contained true `
     -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true `
     -p:EnableCompressionInSingleFile=true "-p:RestorePackagesPath=$cache" `
@@ -22,6 +28,9 @@ $files = [ordered]@{
     'Licenses/StereoKit.txt' = "$PSScriptRoot\StereoKit-LICENSE.txt"
     'Licenses/DotNet.txt' = "$licenses\LICENSE.TXT"
     'Licenses/ThirdParty.txt' = "$licenses\THIRD-PARTY-NOTICES.TXT"
+}
+foreach ($hero in $heroes) {
+    $files["Heroes/$hero.glb"] = "$publish\Heroes\$hero.glb"
 }
 $temp = Join-Path $publish ("package-" + [Guid]::NewGuid().ToString('N') + '.zip')
 $zip = [IO.Compression.ZipFile]::Open($temp, [IO.Compression.ZipArchiveMode]::Create)

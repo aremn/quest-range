@@ -2,15 +2,15 @@
 
 [Быстрый старт для Neon и Claude](HANDOFF.md) · [Старая сборка с последовательным стерео](https://github.com/aremn/quest-range/releases/tag/quest-stereo-541f7fd)
 
-**Installing from GitHub** — Open the cloned repository in Codex and ask it to “Build, install and verify Quest Range using AGENTS.md.” For a manual build, install the [.NET 9 SDK](https://dotnet.microsoft.com/download/dotnet/9.0), run `.\Pack.ps1` in PowerShell, and extract `out\Quest-Range-Windows-x64.zip`. Run `Quest Range.exe` with Steam running and the headset connected through Quest Link or Steam Link. Tactical view uses a fixed screen. Press B for the first-person view: every game frame carries the camera pose it was rendered with, and the client pins it in the world along that view, so head turns never wait for the game. Melee heroes hold a sword on the right controller; a swing strikes the enemy the blade sweeps across. Headset comfort is unverified.
+**Installing from GitHub** — Open the cloned repository in Codex and ask it to “Build, install and verify Quest Range using AGENTS.md.” For a manual build, install the [.NET 9 SDK](https://dotnet.microsoft.com/download/dotnet/9.0), prepare the three local Workshop archives with `uv run BuildHands.py "$HOME/Downloads"`, run `.\Pack.ps1` in PowerShell, and extract `out\Quest-Range-Local.zip`. Run `Quest Range.exe` with Steam running and the headset connected through Quest Link or Steam Link. Tactical view uses a fixed screen. Press B for the first-person view: every game frame carries the camera pose it was rendered with, and the client pins it in the world along that view, so head turns never wait for the game. Melee heroes hold a sword on the right controller; a swing strikes the enemy the blade sweeps across. Headset comfort is unverified.
 
 Локальная кастомка Dota 2 на карте `dota` и клиент OpenXR для Quest Link или Steam Link. В тактическом виде игра на экране. По B камера встаёт в глаза героя, модель героя скрывается. Panorama каждый кадр ставит камеру по направлению головы и кодирует в метке сверху позу, с которой этот кадр нарисован: номер, рыскание, тангаж и масштаб проекции. Клиент захватывает окно на полной частоте и вешает каждый кадр в мире по его позе, в 3 м перед глазами. Поворот головы перерисовывается шлемом без ожидания игры: свежий кадр догоняет взгляд, по краям при быстром повороте видны затухающие прошлые кадры. Ожидания пар и WAITING FOR STEREO больше нет.
 
-Картинка плоская, стерео-глубины нет. Поле зрения ограничено камерой игры, примерно 92° по горизонтали. Наклоны корпуса и межзрачковое расстояние не учитываются. Руки — модели контроллеров StereoKit. У героя ближнего боя в правой руке меч, у лучника — лук и стрела.
+Картинка плоская, стерео-глубины нет. Поле зрения ограничено камерой игры, примерно 92° по горизонтали. Наклоны корпуса и межзрачковое расстояние не учитываются. Juggernaut, Drow Ranger и Windranger используют руки, предплечья и оружие из локальных Workshop FBX. Позиции локтей приблизительные. Остальные герои используют руки StereoKit. У героя ближнего боя в правой руке меч, у лучника — лук и стрела.
 
 ## Запуск из ZIP
 
-1. Распакуй `Quest-Range-Windows-x64.zip` на ПК с Windows 11 x64 22H2 или новее. Клиент включает .NET, StereoKit и файлы аддона.
+1. Распакуй `Quest-Range-Local.zip` на ПК с Windows 11 x64 22H2 или новее. Клиент включает .NET, StereoKit и файлы аддона.
 2. Запусти Steam, закрой обычную Доту. Нужны Dota 2, [Workshop Tools DLC](https://help.steampowered.com/en/faqs/view/0CCF-571A-4430-0130) и [Meta Horizon Link](https://www.meta.com/quest/setup/) с [активным OpenXR](https://developers.meta.com/vr/documentation/unity/unity-link/) либо SteamVR со Steam Link в шлеме. Для Steam Link активным OpenXR должен быть SteamVR.
 3. Подключи Quest Link или Steam Link. Открой `Quest Range.exe`. Программа проверит зависимости, найдёт Dota 2 в библиотеках Steam, установит аддон и запустит Workshop Tools.
 4. Надевай шлем. Пока Дота грузится, клиент пишет в шлеме LOADING DOTA и WAITING FOR HERO. Кастомка сама даёт Juggernaut, мышь не нужна. Когда герой выйдет на карту, клиент включит картинку и выведет окно Доты на передний план, при старте и по каждому B. Не сворачивай окно Доты: перекрытое или свёрнутое окно Дота не рисует, и картинка в шлеме замрёт. Другого героя выбирай в шлеме: в виде сверху под картой ряд героев. Закрой VConsole2, если он подключён к порту 29000. После изменения размера окна перезапусти клиент.
@@ -28,20 +28,20 @@
 | Голова | В виде от первого лица поворачивает и наклоняет камеру |
 | Правый стик вбок | В виде от первого лица повернуться на 30° |
 | Y | Сверху — вернуть экран перед собой. От первого лица — принять текущее направление головы за «прямо» |
-| RT у правого плеча | Взять стрелу и удерживать |
+| RT у середины тетивы или у правого плеча | Взять стрелу и удерживать |
 | Поднести правую руку к левой, развести, отпустить RT | Выстрел по врагу под прицелом в радиусе атаки |
-| A | Быстрый натяг на 6 с, откат 30 с. Брать следующую стрелу можно сразу у левой руки. У героя ближнего боя — 6 с ударов каждые 0,25 с |
+| A | Быстрый натяг на 6 с (22 см вместо 40 см), откат 30 с. У героя ближнего боя — 6 с с минимальным интервалом между ударами 110 мс |
 | Взмах мечом в правой руке | Удар по врагу, через которого прошёл клинок, если он в радиусе атаки |
 
-Удар мечом засчитывается, когда на быстром взмахе клинок на картинке проходит через модель врага: от глаза через точки клинка проводится луч, и он должен пересечь цилиндр модели. Один взмах — один удар. Враг дальше радиуса атаки даёт OUT OF RANGE. Меч светится голубым при ударе и красным при раннем взмахе.
+Удар мечом засчитывается, когда на быстром взмахе клинок на картинке проходит через модель врага: от глаза через точки клинка проводится луч, и он должен пересечь цилиндр модели. Один взмах — один удар. Обратный взмах тоже считается. Между попаданиями минимум 160 мс. Враг дальше радиуса атаки даёт OUT OF RANGE.
 
-Полоса показывает время до следующей атаки по таймеру кастомки. READY — можно бить, EARLY — взмах раньше срока, NO TARGET — нет цели, OUT OF RANGE — вне дальности атаки. При оглушении или разоружении появится причина блокировки.
+У лука полоса показывает время до следующего выстрела. READY — можно стрелять, EARLY — выстрел раньше срока, NO TARGET — нет цели, OUT OF RANGE — вне дальности атаки. При оглушении или разоружении появится причина блокировки.
 
 Быстрый натяг — отдельная механика кастомки. Штатные способности, закупка и выбор героя остаются на клавиатуре и мыши. Выстрел и удар мечом используют атаку героя по цели. У стрелы нет отдельной баллистики.
 
 ## Сборка и изоляция
 
-Для сборки нужен .NET 9 SDK. Команда `.\Pack.ps1` создаёт переносимый архив `out\Quest-Range-Windows-x64.zip`. Архив содержит EXE, инструкции для человека и Codex и лицензии.
+Для сборки нужны .NET 9 SDK и uv. Положи Workshop-архивы `juggernaut.zip`, `drow_ranger.zip`, `windrunner.zip` в Downloads. Выполни `uv run BuildHands.py "$HOME/Downloads"` перед первой сборкой. Модели находятся в `out/Heroes` и не попадают в Git. Папка Heroes должна лежать рядом с EXE. Сборка только для локального использования. Команда `.\Pack.ps1` создаёт переносимый архив `out\Quest-Range-Local.zip`. Архив содержит EXE, инструкции для человека и Codex и лицензии.
 
 Для локальной разработки пересобирай клиент после правок аддона. Чтобы проверить карту без шлема, выполни в PowerShell из корня проекта
 
@@ -61,6 +61,7 @@ Install.ps1 копирует исходники только в `game\dota_addon
 
 ```powershell
 dotnet run --project Checks -c Release -- --capture
+dotnet run --project Checks -c Release -- --hands out/Heroes
 bun test Checks/panorama.test.ts
 @'
 # /// script

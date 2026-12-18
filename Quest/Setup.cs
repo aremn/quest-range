@@ -12,6 +12,7 @@ static class Setup
     [
         @"game\dota_addons\quest_range\addoninfo.txt",
         @"game\dota_addons\quest_range\scripts\vscripts\addon_game_mode.lua",
+        @"game\dota_addons\quest_range\scripts\vscripts\vr_modifiers.lua",
         @"content\dota_addons\quest_range\panorama\layout\custom_game\custom_ui_manifest.xml",
         @"content\dota_addons\quest_range\panorama\layout\custom_game\quest_range.xml",
         @"content\dota_addons\quest_range\panorama\scripts\custom_game\quest_range.js"

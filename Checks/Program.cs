@@ -21,27 +21,34 @@ static class Checks
     [STAThread]
     static void Main(string[] args)
     {
+        if (args is ["--hands", var path]) { TestHands(path); return; }
         TestSetup();
         var b = new Bow();
         bool Draw(bool shoulder, float length, bool rapid = false)
         {
-            b.Step(1, shoulder, shoulder ? .55f : .12f, rapid);
-            b.Step(1, false, .12f, rapid);
-            b.Step(1, false, length, rapid);
-            return b.Step(0, false, length, rapid);
+            b.Step(1, shoulder, shoulder ? .55f : .12f, rapid, !shoulder);
+            b.Step(1, false, .12f, rapid, true);
+            b.Step(1, false, length, rapid, false);
+            return b.Step(0, false, length, rapid, false);
         }
-        Check(!Draw(false, .5f), "no arrow without quiver");
+        Check(Draw(false, .5f), "direct draw without quiver");
+        Check(Bow.AtString(Vec3.Zero, Vec3.Forward, Vec3.Forward)
+            && !Bow.AtString(Vec3.Zero, Vec3.Forward, Vec3.Right * .4f), "grab zone includes visible string");
+        b.Step(1, false, .5f, false, false);
+        Check(!b.Step(0, false, .5f, false, false), "no shot without touching string");
         Check(!Draw(true, .24f), "short draw rejected");
         Check(Draw(true, .50f), "full draw fires");
-        Check(!b.Step(0, false, .52f, false), "no repeat");
+        Check(!b.Step(0, false, .52f, false, false), "no repeat");
         Check(Draw(false, .23f, true), "rapid short draw");
-        b.Step(1, true, .6f, false);
-        b.Step(1, false, .1f, false);
+        b.Step(1, false, .25f, true, true);
+        Check(!b.Step(0, false, .25f, true, true), "grabbing a braced string alone cannot fire");
+        b.Step(1, true, .6f, false, false);
+        b.Step(1, false, .1f, false, true);
         Check(!b.Primed, "bow not primed before draw threshold");
-        b.Step(1, false, .5f, false);
+        b.Step(1, false, .5f, false, false);
         Check(b.Primed, "bow primed at full draw");
         b.Reset();
-        Check(!b.Primed && !b.Step(0, false, .53f, false), "tracking loss cancels");
+        Check(!b.Primed && !b.Step(0, false, .53f, false, false), "tracking loss cancels");
         var p = new QuestRange.Panel(new Vec3(0,0,-2), Vec3.Right, Vec3.Up, Vec3.Forward, 4, 2);
         Check(p.Intersect(Vec3.Zero, Vec3.Forward) is { x: .5f, y: .5f }, "center ray");
         Check(p.Intersect(Vec3.Zero, new Vec3(-2,1,-2)) is { x: 0, y: 0 }, "upper left");
@@ -78,6 +85,46 @@ static class Checks
     }
 
     // Startup without a headset: wait for Dota and the forced hero, then bring the game window forward.
+    static void TestHands(string folder)
+    {
+        Check(SK.Initialize(new SKSettings { appName = "Hero checks", mode = AppMode.Offscreen,
+            noFlatscreenFallback = true, logFilter = LogLevel.Warning }), "D3D11");
+        try
+        {
+            Renderer.EnableSky = false;
+            Renderer.ClearColor = new Color(.09f, .12f, .16f);
+            Renderer.SkyLight = SphericalHarmonics.FromLights([
+                new SHLight { directionTo = new Vec3(-.4f, 1, .6f).Normalized, color = new Color(1.6f, 1.5f, 1.4f) },
+                new SHLight { directionTo = new Vec3(.5f, -.3f, -.6f).Normalized, color = new Color(.35f, .45f, .6f) }
+            ]);
+            foreach (var hero in new[] { "juggernaut", "drow_ranger", "windrunner" })
+            {
+                var rig = new HeroRig(Path.Combine(folder, hero + ".glb"));
+                Assets.BlockForPriority(int.MaxValue);
+                bool sword = hero == "juggernaut";
+                Check(sword ? rig.Tip.z < -.75f : rig.StringCenter.y > .1f, hero + " grip and endpoints");
+                var l = new Pose(new Vec3(-.25f, -.08f, -.68f), Quat.FromAngles(73, 0, 0));
+                var r = new Pose(new Vec3(.22f, -.12f, sword ? -.54f : -.35f), Quat.FromAngles(63, 18, 0));
+                for (int i = 0; i < 8; i++)
+                {
+                    SK.Step(() =>
+                    {
+                        rig.Hands(l, r, new Pose(Vec3.Zero, Quat.Identity));
+                        if (sword) rig.Sword(r);
+                        else
+                        {
+                            rig.Bow(l, i is 0 or 7 ? null : r.position, false);
+                            rig.Arrow(r.position, (l.position - r.position).Normalized);
+                        }
+                        if (i == 3) Renderer.Screenshot(Path.GetFullPath(Path.Combine(folder, "..", hero + ".png")),
+                            new Vec3(0, .07f, .38f), new Vec3(0, .02f, -.6f), 900, 720, 84);
+                    });
+                }
+            }
+        }
+        finally { SK.Shutdown(); }
+    }
+
     static void Join()
     {
         string last = "";
@@ -210,13 +257,14 @@ static class Checks
         // The hero faces east (Dota yaw 270). The head looks along the anchor, then 45 degrees left.
         Check(look.Enter(new Pose(new Vec3(0, 1.6f, 0), Quat.Identity), 270), "first person anchored on gaze");
         Check(look.Step(Vec3.Forward, 0) == "look 270.0 8.0", "first look along the hero");
-        Check(look.Step(Vec3.Forward, 1) == null, "no command while still");
+        Check(look.Step(Vec3.Forward, .1) == null, "no command before refresh");
+        Check(look.Step(Vec3.Forward, .25) == "look 270.0 8.0", "refresh stationary gaze");
         Check(look.Step(new Vec3(-1, 0, -1), 1) == "look 315.0 8.0", "look left raises yaw");
         Check(look.Step(new Vec3(-1, 0, 0), 1.01) == null, "look rate limited");
         look.Turn(1);
         Check(look.Body == 240 && look.Step(new Vec3(-1, 0, -1), 1.01) == "look 285.0 8.0", "snap turn lowers yaw and sends immediately");
         look.Recenter(new Pose(new Vec3(0, 1.6f, 0), Quat.LookDir(new Vec3(-1, 0, -1))));
-        Check(Near(look.Body, 285) && look.Step(new Vec3(-1, 0, -1), 3) == null, "recenter keeps the camera");
+        Check(Near(look.Body, 285) && look.Step(new Vec3(-1, 0, -1), 1.1) == null, "recenter keeps the camera");
 
         // Frames land where Dota rendered them. Yaw 285 is straight along the new anchor.
         var anchor = look.Anchor;
@@ -254,6 +302,8 @@ static class Checks
         Check(!Move(9) && !Move(.5f), "single tracking jump ignored");
         Check(!Move(5) && Move(5) && blade.Id == 1 && Move(5) && Move(2) && blade.Id == 1, "swing holds one id");
         Check(!Move(.5f) && !Move(.2f) && !Move(5) && Move(5) && blade.Id == 2, "rest starts a new swing");
+        Check(!Move(-5) && Move(-5) && blade.Id == 3, "fast return cut without a rest frame");
+        Check(!Move(0) && !Move(0) && blade.Id == 3, "holding still cannot strike again");
         blade.Step(at, at, dt, out var lastHilt, out _);
         Check(Near(lastHilt, at), "previous blade reported for the sweep");
         blade.Reset();

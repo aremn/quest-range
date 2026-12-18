@@ -1,5 +1,8 @@
 local tools, cmd, shoot, event, time, hits, printed, forced = false, nil, nil, nil, 1, 0, nil, nil
 local function noop() end
+function class(t) return t end
+function LinkLuaModifier(_, file) dofile("game/dota_addons/quest_range/scripts/vscripts/" .. file .. ".lua") end
+MODIFIER_PROPERTY_DISABLE_AUTOATTACK, MODIFIER_STATE_NO_HEALTH_BAR = 144, 23
 local function yes() return true end
 local function no() return false end
 local function near(a, b) return math.abs(a - b) < 0.01 end
@@ -46,6 +49,9 @@ local hero = {
     PerformAttack=function(_, target, _, _, _, _, useProjectile) hits = hits+1; struck = target; projectile = useProjectile end
 }
 local selected = hero
+local function addModifier(self, _, _, name) self.mod = name end
+local function removeModifier(self, name) assert(self.mod == name); self.mod = nil end
+hero.AddNewModifier, hero.RemoveModifierByName = addModifier, removeModifier
 PlayerResource = { SetCustomTeamAssignment=noop, GetSelectedHeroEntity=function() return selected end, GetPlayer=yes }
 local archerTarget = { IsBaseNPC=yes, IsAlive=yes, IsInvulnerable=no, IsAttackImmune=no,
     GetTeamNumber=function() return 3 end, GetAbsOrigin=function() return Vector(0, distance, 0) end }
@@ -58,6 +64,9 @@ local function unit(x, y, invulnerable)
         GetHullRadius=function() return 16 end, GetAbsOrigin=function() return Vector(x, y, 0) end }
 end
 local ahead, far = unit(0, 120), unit(0, 600)
+ahead.AddNewModifier, ahead.RemoveModifierByName = addModifier, removeModifier
+ahead.IsNull, ahead.entindex = no, function() return 77 end
+function ahead:HasModifier(name) return self.mod == name end
 local enemies = { ahead }
 function FindUnitsInRadius(team, origin, _, radius)
     assert(team == 2 and origin.x == 0)
@@ -95,8 +104,11 @@ hidden = false
 cmd(nil,"ping","6")
 assert(printed == "QUEST_RANGE 6 1 0 0 1 21 0 0 Free Idle 270", printed)
 assert(hidden, "ping hides the hero again")
+assert(hero.mod == "modifier_qr_manual" and modifier_qr_manual:GetDisableAutoAttack() == 1)
+assert(ahead.mod == "modifier_qr_bar" and modifier_qr_bar:CheckState()[MODIFIER_STATE_NO_HEALTH_BAR])
+assert(event[1] == "qr_bars" and event[2].ids == "77")
 cmd(nil,"click","0.15","0.85")
-assert(event[1] == "qr_view")
+assert(event[1] == "qr_bars")
 cmd(nil,"miss")
 assert(printed:match("Free Miss 270$"), printed)
 cmd(nil,"shot","30.5","12")
@@ -143,6 +155,7 @@ cmd(nil,"ping","8")
 assert(printed:match(" 30$"), printed)
 cmd(nil,"view")
 assert(event[2].eye == 0 and event[2].yaw == 0 and not hidden)
+assert(not hero.mod and not ahead.mod)
 time=11
 shoot(nil,shot)
 assert(hits == 4)
@@ -164,16 +177,17 @@ blade(3, 40, 30, -40, 90, 100, -30, -40, 30, -40, -90, 100, 500)
 assert(hits == 4, "malformed blade ignored")
 across(3, -30)
 assert(hits == 5 and struck == ahead and projectile == false and gestures == ACT_DOTA_ATTACK and reach == 150 + 24 + 1200)
-assert(printed:match("1500 1500 Free Attack 0$"), printed)
-time=20.2
+assert(printed:match("160 160 Free Attack 0$"), printed)
+time=20.05
 across(3, -30)
 assert(hits == 5 and printed:match("Attack 0$"), "one strike per swing")
-time=20.5
+time=20.08
 across(4, -30)
-assert(printed:match("1000 1500 Free Early 0$"), printed)
+assert(printed:match("%d+ 160 Free Early 0$"), printed)
+time=20.2
 across(4, -30)
 assert(hits == 5)
-time=22
+time=20.21
 -- Blade held high: its points cover the sky above the creep.
 blade(5, 40, 30, 30, 90, 100, 60, -40, 30, 30, -90, 100, 60)
 assert(hits == 5)
@@ -196,7 +210,7 @@ assert(hits == 6)
 disarmed, time = false, 40
 cmd(nil, "rapid")
 across(9, -30)
-assert(printed:match("250 250 Free Attack 0$"), printed)
+assert(printed:match("110 110 Free Attack 0$"), printed)
 time=40.3
 across(10, -30)
 assert(hits == 8)
