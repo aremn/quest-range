@@ -177,34 +177,41 @@ time=22
 -- Blade held high: its points cover the sky above the creep.
 blade(5, 40, 30, 30, 90, 100, 60, -40, 30, 30, -90, 100, 60)
 assert(hits == 5)
--- Sweeping over a creep far down the lane: seen, but out of reach.
+-- Sweeping over a creep far down the lane: seen, but out of reach, and does not spoil hitting a close enemy in the same swing.
 enemies = { far }
 across(6, -15)
 assert(hits == 5 and printed:match("Free Range 0$"), printed)
+enemies = { ahead, far }
+across(6, -30)
+assert(hits == 6 and struck == ahead and printed:match("Free Attack 0$"), "out-of-range cover does not consume the swing")
+time = 24
 enemies = { unit(0, 120, true), far }
 across(7, -30)
-assert(hits == 5, "invulnerable skipped")
+assert(hits == 6, "invulnerable skipped")
 enemies = { ahead }
 disarmed = true
 across(8, -30)
 assert(printed:match("Disarmed Idle 0$"), printed)
-assert(hits == 5)
+assert(hits == 6)
 disarmed, time = false, 40
 cmd(nil, "rapid")
 across(9, -30)
 assert(printed:match("250 250 Free Attack 0$"), printed)
 time=40.3
 across(10, -30)
-assert(hits == 7)
+assert(hits == 8)
 time=40.4
 across(11, -30)
-assert(hits == 7)
+assert(hits == 8)
 -- The map view switches heroes: the new one takes the old one's place, gold and experience.
-local replaced, removed, archerHidden
+local replaced, removed, archerHidden, movedTo, pendingPrecache
+local drowPos = Vector(999, 999, 0)
 local drow = { GetHeroID=function() return 6 end, IsRangedAttacker=yes, IsAlive=yes, IsStunned=no, IsDisarmed=no,
     IsChanneling=no, GetUnitName=function() return "npc_dota_hero_drow_ranger" end,
+    GetAbsOrigin=function() return drowPos end, SetForwardVector=noop,
     AddNoDraw=function() archerHidden = true end, RemoveNoDraw=function() archerHidden = false end }
-function PrecacheUnitByNameAsync(name, fn, pid) assert(pid == 0 and name == "npc_dota_hero_drow_ranger"); fn() end
+function FindClearSpaceForUnit(unit, pos) movedTo = pos; drowPos = pos end
+function PrecacheUnitByNameAsync(name, fn, pid) assert(pid == 0 and name == "npc_dota_hero_drow_ranger"); pendingPrecache = fn end
 function UTIL_Remove(unit) removed = unit end
 hero.GetUnitName = function() return "npc_dota_hero_juggernaut" end
 hero.GetGold = function() return 625 end
@@ -219,10 +226,15 @@ cmd(nil, "hero", "Drow;Ranger")
 assert(not replaced, "same hero or a bad name does nothing")
 cmd(nil, "ping", "9")
 cmd(nil, "hero", "drow_ranger")
-assert(not replaced, "no switch in first person")
+assert(not pendingPrecache, "no switch in first person")
 cmd(nil, "view")
 cmd(nil, "hero", "drow_ranger")
+assert(pendingPrecache, "precache started")
+cmd(nil, "view")
+assert(event[2].eye == 0, "cannot enter first person while hero switch is pending")
+pendingPrecache()
 assert(replaced[1] == 0 and replaced[2] == "npc_dota_hero_drow_ranger" and replaced[3] == 625 and replaced[4] == 230)
-assert(removed == hero and not archerHidden, "old hero removed")
+assert(removed == hero and not archerHidden and movedTo and movedTo.x == 0 and movedTo.y == 0, "old hero removed and position preserved")
+assert(event[1] == "qr_focus", "camera focuses new hero in map view")
 assert(printed:match("^QUEST_RANGE 9 0 %d+ %d+ 1 6 "), printed)
 io.write("PASS Tools gate, forced hero, hero switch, hero gate, hidden hero, ping, aim, range, owner, cooldown, rapid, head look, move, blade cover, reach, one strike per swing, view exit\n")

@@ -116,11 +116,16 @@ test("Panorama drives the first-person camera, stamps its pose and maps shots an
     expect([pose.seq, pose.yaw, pose.pitch]).toEqual([(before + 2) & 255, 90, 20]);
     expect(camera.yaw).toBe(90);
     events.qr_view({ eye: 1, yaw: 359.5, pitch: 0 });
-    frame!(); frame!();
+    for (let i = 0; i < 12; i++) frame!();
     pose = decode(cells);
     expect(pose.yaw).toBeCloseTo(359.5, 0);
     expect(pose.pitch).toBe(0);
-    expect(position()[2]).toBeCloseTo(240);
+    expect(position()[2]).toBeCloseTo(240, 1);
+
+    // qr_focus is ignored in first person, and centers camera on hero in map view.
+    calls.length = 0;
+    events.qr_focus({});
+    expect(calls).toHaveLength(0);
 
     // No hero, no stamp: the headset keeps its last frames.
     origin = undefined;
@@ -157,4 +162,6 @@ test("Panorama drives the first-person camera, stamps its pose and maps shots an
     frame!();
     expect(calls).toHaveLength(0);
     expect(tag.visible).toBe(false);
+    events.qr_focus({});
+    expect(calls.pop()).toEqual(52);
 });

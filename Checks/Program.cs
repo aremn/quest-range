@@ -37,9 +37,11 @@ static class Checks
         Check(Draw(false, .23f, true), "rapid short draw");
         b.Step(1, true, .6f, false);
         b.Step(1, false, .1f, false);
+        Check(!b.Primed, "bow not primed before draw threshold");
         b.Step(1, false, .5f, false);
+        Check(b.Primed, "bow primed at full draw");
         b.Reset();
-        Check(!b.Step(0, false, .53f, false), "tracking loss cancels");
+        Check(!b.Primed && !b.Step(0, false, .53f, false), "tracking loss cancels");
         var p = new QuestRange.Panel(new Vec3(0,0,-2), Vec3.Right, Vec3.Up, Vec3.Forward, 4, 2);
         Check(p.Intersect(Vec3.Zero, Vec3.Forward) is { x: .5f, y: .5f }, "center ray");
         Check(p.Intersect(Vec3.Zero, new Vec3(-2,1,-2)) is { x: 0, y: 0 }, "upper left");
@@ -119,6 +121,11 @@ static class Checks
                 link.Send("view");
             }
             var grip = new Pose(head.position + new Vec3(.22f, -.3f, -.3f), Quat.LookDir(new Vec3(-.25f, .55f, -1)));
+            var bowLeft = new Controller { pose = new Pose(head.position + new Vec3(-.22f, -.12f, -.52f), Quat.LookDir(new Vec3(.05f, 1, -.08f))),
+                aim = new Pose(head.position + new Vec3(-.22f, -.12f, -.52f), Quat.LookDir(Vec3.Forward)) };
+            var bowRight = head.position + new Vec3(.12f, -.14f, -.22f);
+            double updateMs = 0;
+            int updateCalls = 0;
             void Run(double seconds, Action? extra = null)
             {
                 var timer = Stopwatch.StartNew();
@@ -127,7 +134,10 @@ static class Checks
                     SK.Step(() =>
                     {
                         var current = link.Poll()!;
+                        var t0 = Stopwatch.GetTimestamp();
                         capture.Update();
+                        updateMs += (Stopwatch.GetTimestamp() - t0) * 1000.0 / Stopwatch.Frequency;
+                        updateCalls++;
                         if (!capture.Ready) return;
                         stage.Draw(current);
                         if (current.Eye) stage.DrawSword(grip, current.Attack);
@@ -139,14 +149,19 @@ static class Checks
             Run(2);
             Check(capture.Posed > 0, "first-person frames on screen");
             var ahead = head.position + head.Forward;
-            Run(.1, () => Renderer.Screenshot(Path.Combine(folder, "view-ahead.png"), head.position, ahead, 1280, 960, 100));
+            Run(.02, () => Renderer.Screenshot(Path.Combine(folder, "view-ahead.png"), head.position, ahead, 1280, 960, 100));
+            Run(.02, () =>
+            {
+                stage.DrawBow(bowLeft, bowRight);
+                Renderer.Screenshot(Path.Combine(folder, "view-bow.png"), head.position, ahead, 1280, 960, 100);
+            });
             var left = head.position + Quat.FromAngles(0, 30, 0) * head.Forward;
             float body = link.Poll()!.Yaw;
             link.Send(FormattableString.Invariant($"look {(body + 30) % 360:F1} 8.0"));
             Run(1, null);
-            Run(.1, () => Renderer.Screenshot(Path.Combine(folder, "view-left30.png"), head.position, left, 1280, 960, 100));
+            Run(.02, () => Renderer.Screenshot(Path.Combine(folder, "view-left30.png"), head.position, left, 1280, 960, 100));
             Run(.2);
-            Console.WriteLine($"Saved views in {folder}, newest pose {capture.Frames().First().Pose}, body yaw {body}");
+            Console.WriteLine($"Saved views in {folder}, newest pose {capture.Frames().First().Pose}, body yaw {body}, Capture.Update avg {updateMs / Math.Max(1, updateCalls):F2}ms");
         }
         finally
         {
@@ -199,7 +214,7 @@ static class Checks
         Check(look.Step(new Vec3(-1, 0, -1), 1) == "look 315.0 8.0", "look left raises yaw");
         Check(look.Step(new Vec3(-1, 0, 0), 1.01) == null, "look rate limited");
         look.Turn(1);
-        Check(look.Body == 240 && look.Step(new Vec3(-1, 0, -1), 2) == "look 285.0 8.0", "snap turn right lowers yaw");
+        Check(look.Body == 240 && look.Step(new Vec3(-1, 0, -1), 1.01) == "look 285.0 8.0", "snap turn lowers yaw and sends immediately");
         look.Recenter(new Pose(new Vec3(0, 1.6f, 0), Quat.LookDir(new Vec3(-1, 0, -1))));
         Check(Near(look.Body, 285) && look.Step(new Vec3(-1, 0, -1), 3) == null, "recenter keeps the camera");
 
@@ -209,6 +224,16 @@ static class Checks
               && Near(look.Direction(375, 0), Vec3.Cross(Vec3.Up, anchor)), "Dota angles to headset directions");
         var angles = look.Angles(look.Direction(300, 20));
         Check(Near(angles.Yaw, 300) && Near(angles.Pitch, 20), "headset direction back to Dota angles");
+        // Bow aimed from chest height at a point straight ahead on the 3 m plane removes hand-to-eye parallax.
+        var eyePos = new Vec3(0, 1.6f, 0);
+        var targetOnScreen = eyePos + anchor * 3;
+        var chestHand = eyePos + anchor * .5f - Vec3.Up * .3f;
+        var hit = look.AimPoint(new FramePose(1, 285, 0, .5f), chestHand, targetOnScreen - chestHand, eyePos, 3);
+        var aimAngles = look.Angles(hit - eyePos);
+        Check(Near(hit, targetOnScreen, .02f) && Near(aimAngles.Yaw, 285, .1f) && Near(aimAngles.Pitch, 0, .1f),
+            "bow aim removes hand-to-eye parallax");
+        var sphereHit = look.AimPoint(null, chestHand, targetOnScreen - chestHand, eyePos, 3);
+        Check(Near(sphereHit, targetOnScreen, .02f), "bow aim sphere fallback");
         // Body yaw 285: Dota forward (-sin, cos). A meter ahead and a meter up.
         var dota = look.ToDota(anchor + Vec3.Up);
         float bRad = 285 * MathF.PI / 180;

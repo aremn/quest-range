@@ -73,7 +73,8 @@
         GameUI.SetCameraPitchMin(pitch);
         GameUI.SetCameraPitchMax(pitch);
         GameUI.SetCameraPositionFromLateralLookAtPosition(p[0] + f[0] * REACH, p[1] + f[1] * REACH);
-        offset = clamp(offset + (p[2] + EYE - c[2]), -512, 512);
+        const gain = applied ? 0.5 : 1.0;
+        offset = clamp(offset + (p[2] + EYE - c[2]) * gain, -512, 512);
         GameUI.SetCameraLookAtPositionHeightOffset(offset);
         applied = { seq: seq, yaw: yaw, pitch: pitch };
         seq = (seq + 1) & 255;
@@ -104,6 +105,10 @@
         tag.visible = false;
         if (eye) tick(++loop);
         else GameUI.MoveCameraToEntity(hero());
+    });
+
+    GameEvents.Subscribe("qr_focus", function () {
+        if (!eye) GameUI.MoveCameraToEntity(hero());
     });
 
     GameEvents.Subscribe("qr_point", function (e) {

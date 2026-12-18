@@ -14,12 +14,13 @@ sealed class Stage
     readonly Capture capture;
     readonly Material map = Material.Unlit.Copy();
     readonly Dictionary<Tex, Material> views = [];
-    readonly Mesh plane;
+    readonly Mesh plane, bladeMesh = BuildBladeMesh();
     readonly Material steel = Lit(new Color(.82f, .85f, .9f)), brass = Lit(new Color(.8f, .6f, .25f)),
         leather = Lit(new Color(.28f, .17f, .1f));
     readonly Bow bow = new();
     readonly Look look = new();
     readonly Blade blade = new();
+    readonly Queue<Vec3> trail = new();
     readonly float aspect;
     Panel panel;
     double moveAt;
@@ -40,14 +41,44 @@ sealed class Stage
         return material;
     }
 
-    // Camera-space image plane: x right, y up, one unit ahead. The top rows hold the pose stamp.
+    // Camera-space image plane: x right, y up, one unit ahead. The top strip holds the pose stamp and top icons.
     static Mesh Plane(float aspect)
     {
-        const float crop = .015f;
+        const float crop = .036f;
         (float U, float V)[] corners = [(0, crop), (1, crop), (1, 1), (0, 1)];
         var verts = corners.Select(c => new Vertex(new Vec3(c.U - .5f, (.5f - c.V) / aspect, -1), Vec3.UnitZ, new Vec2(c.U, c.V))).ToArray();
         var mesh = new Mesh();
         mesh.SetData(verts, [0, 2, 1, 0, 3, 2]);
+        return mesh;
+    }
+
+    // Tapered diamond-section blade along -Z (grip.Forward), edge along +/-Y.
+    static Mesh BuildBladeMesh()
+    {
+        float mid = -Blade.Length * .82f, tip = -Blade.Length;
+        Vec3[] ring0 = [new(0, .026f, 0), new(.007f, 0, 0), new(0, -.026f, 0), new(-.007f, 0, 0)];
+        Vec3[] ring1 = [new(0, .018f, mid), new(.005f, 0, mid), new(0, -.018f, mid), new(-.005f, 0, mid)];
+        var point = new Vec3(0, 0, tip);
+        var verts = new List<Vertex>();
+        var inds = new List<uint>();
+        void Tri(Vec3 a, Vec3 b, Vec3 c)
+        {
+            var n = Vec3.Cross(b - a, c - a).Normalized;
+            uint i = (uint)verts.Count;
+            verts.Add(new Vertex(a, n));
+            verts.Add(new Vertex(b, n));
+            verts.Add(new Vertex(c, n));
+            inds.Add(i); inds.Add(i + 1); inds.Add(i + 2);
+        }
+        for (int i = 0; i < 4; i++)
+        {
+            int j = (i + 1) % 4;
+            Tri(ring0[i], ring0[j], ring1[i]);
+            Tri(ring0[j], ring1[j], ring1[i]);
+            Tri(ring1[i], ring1[j], point);
+        }
+        var mesh = new Mesh();
+        mesh.SetData(verts.ToArray(), inds.ToArray());
         return mesh;
     }
 
@@ -101,6 +132,7 @@ sealed class Stage
     {
         bow.Reset();
         blade.Reset();
+        trail.Clear();
     }
 
     void StopMoving()
@@ -153,20 +185,26 @@ sealed class Stage
         return material;
     }
 
-    // Newest frame in front, older ones behind it and dimmed. Returns how many were drawn.
+    // Newest frame in front, older distinct-angle ones behind it and dimmed. Returns how many were drawn.
     int DrawFrames(Vec3 eye)
     {
         long now = Capture.Now;
         int shown = 0;
+        Span<FramePose> drawn = stackalloc FramePose[Capture.History];
         foreach (var frame in capture.Frames())
         {
             long age = now - frame.Time;
             if (shown > 0 && age > Fade) break;
+            bool redundant = false;
+            for (int i = 0; i < shown; i++)
+                if (Math.Abs(Look.Delta(frame.Pose.Yaw, drawn[i].Yaw)) < .8f
+                    && Math.Abs(frame.Pose.Pitch - drawn[i].Pitch) < .8f) { redundant = true; break; }
+            if (redundant) continue;
             var material = View(frame.Texture);
             float shade = shown == 0 ? 1 : .55f + .3f * (1 - (float)age / Fade);
             material[MatParamName.ColorTint] = new Color(shade, shade, shade);
             plane.Draw(material, look.Place(frame.Pose, eye, Screen + .08f * shown));
-            shown++;
+            drawn[shown++] = frame.Pose;
         }
         return shown;
     }
@@ -193,19 +231,29 @@ sealed class Stage
             else Recenter();
         }
         bool tracked = right.IsTracked && left.IsTracked;
-        if (right.IsTracked && right.IsX2JustPressed)
+        bool toggleView = right.IsTracked && right.IsX2JustPressed;
+        if (toggleView)
         {
             StopMoving();
             capture.Focus();
             link.Send("view");
-            return;
+        }
+        if (tracked)
+        {
+            var turn = Stick(right);
+            if (eye && !turning && Math.Abs(turn.x) > .7f)
+            {
+                look.Turn(turn.x > 0 ? 1 : -1);
+                turning = true;
+            }
+            if (Math.Abs(turn.x) < .3f) turning = false;
         }
         var status = Status(state, tracked, bow.Phase);
         var facing = Quat.LookAt(Vec3.Zero, -head.Forward, head.Up);
         if (eye)
         {
             if (!entered) return;
-            if (look.Step(head.Forward, Time.Total) is string command) link.Send(command);
+            if (!toggleView && look.Step(head.Forward, Time.Total) is string command) link.Send(command);
             if (DrawFrames(head.position) == 0)
             {
                 Text.Add("WAITING FOR GAME    /    B  MAP", Matrix.TRS(head.position + head.Forward, facing, 1));
@@ -224,6 +272,7 @@ sealed class Stage
             var hover = tracked ? Bar.Intersect(right.aim.position, right.aim.Forward) : null;
             DrawRoster(state.Hero, hover is Vec2 cell ? Cell(cell) : -1);
         }
+        if (toggleView) return;
         if (!tracked)
         {
             ResetHands();
@@ -232,13 +281,6 @@ sealed class Stage
             return;
         }
         if (eye && right.IsX1JustPressed) link.Send("rapid");
-        var turn = Stick(right);
-        if (eye && !turning && Math.Abs(turn.x) > .7f)
-        {
-            look.Turn(turn.x > 0 ? 1 : -1);
-            turning = true;
-        }
-        if (Math.Abs(turn.x) < .3f) turning = false;
         var walk = Stick(left);
         if (walk.Magnitude > .2f)
         {
@@ -279,7 +321,10 @@ sealed class Stage
         var bar = Bar;
         if (bar.Intersect(right.aim.position, right.aim.Forward) is Vec2 pick)
         {
-            Lines.Add(right.aim.position, bar.Point(pick), Cyan, .003f);
+            var hit = bar.Point(pick);
+            Lines.Add(right.aim.position, hit, Cyan, .003f);
+            Lines.Add(hit - bar.Right * .014f, hit + bar.Right * .014f, Gold, .004f);
+            Lines.Add(hit - bar.Up * .014f, hit + bar.Up * .014f, Gold, .004f);
             if (fire) link.Send($"hero {Roster[Cell(pick)].Name}");
             return;
         }
@@ -294,32 +339,68 @@ sealed class Stage
 
     (bool Fire, Vec3? Aim) Archery(Controller left, Controller right, State state, Pose head)
     {
-        var side = new Vec3(head.Right.x, 0, head.Right.z).Normalized;
+        var side = new Vec3(head.Right.x, 0, head.Right.z);
+        side = side.Magnitude > .01f ? side.Normalized : Vec3.Cross(look.Anchor, Vec3.Up);
         var ahead = Vec3.Cross(Vec3.Up, side);
         var shoulder = head.position + side * .21f - Vec3.Up * .13f - ahead * .07f;
         bool rapid = state.Rapid > 0;
         var l = left.pose.position;
         var r = right.pose.position;
         var delta = l - r;
-        bool fire = bow.Step(right.trigger, (r - shoulder).Magnitude < .24f, delta.Magnitude, rapid);
-        bool drawing = bow.Phase == Phase.Draw;
+        bool atShoulder = (r - shoulder).Magnitude < .24f;
+        bool fire = bow.Step(right.trigger, atShoulder, delta.Magnitude, rapid);
+        bool drawing = bow.Phase == Phase.Draw && delta.Magnitude > .05f;
         DrawBow(left, drawing ? r : null);
-        if (drawing) Lines.Add(l, l + delta.Normalized * 2.5f, rapid ? Gold : Cyan, .002f);
-        return (fire, fire || drawing ? delta : null);
+        if (bow.Phase == Phase.Empty && !rapid)
+            Lines.Add(shoulder, shoulder - Vec3.Up * .26f, atShoulder ? Gold : new Color32(110, 74, 42, 200), .045f);
+        if (bow.Phase == Phase.Arrow)
+            DrawArrow(r, right.aim.Forward, rapid);
+        Vec3? aimDir = null;
+        if (drawing || (fire && delta.Magnitude > .05f))
+        {
+            var dir = delta.Normalized;
+            if (drawing) DrawArrow(r, dir, rapid || bow.Primed);
+            FramePose? newest = capture.Posed > 0 ? capture.Frames().First().Pose : null;
+            var hit = look.AimPoint(newest, l, dir, head.position, Screen);
+            aimDir = hit - head.position;
+            if (drawing)
+            {
+                var dotColor = rapid || bow.Primed ? Gold : Cyan;
+                var back = (l - hit).Normalized;
+                var show = hit + back * .03f;
+                var rightAxis = Vec3.Cross(back, Vec3.Up);
+                rightAxis = rightAxis.Magnitude > .01f ? rightAxis.Normalized : head.Right;
+                var upAxis = Vec3.Cross(rightAxis, back);
+                Lines.Add(l, show, dotColor, .002f);
+                Lines.Add(show - rightAxis * .035f, show + rightAxis * .035f, dotColor, .005f);
+                Lines.Add(show - upAxis * .035f, show + upAxis * .035f, dotColor, .005f);
+            }
+        }
+        return (fire, aimDir);
     }
 
-    // The limbs run along the left grip and bend toward the target. The string follows a drawing right hand.
+    // The grip sits in the left hand and the limbs curve back toward the archer. The string follows a drawing right hand.
     internal void DrawBow(Controller left, Vec3? nock)
     {
         var grip = left.pose;
         var bend = left.aim.Forward;
-        Vec3 Limb(float s) => grip.position + grip.Forward * (s * .6f) + bend * (.13f * (1 - s * s));
+        Vec3 Limb(float s) => grip.position + grip.Forward * (s * .52f) - bend * (.14f * s * s);
         for (int i = 0; i < 12; i++)
             Lines.Add(Limb(i / 6f - 1), Limb((i + 1) / 6f - 1), new Color32(120, 78, 40, 255), .016f);
+        Lines.Add(grip.position - grip.Forward * .07f, grip.position + grip.Forward * .07f, new Color32(72, 44, 24, 255), .026f);
         Vec3 top = Limb(1), bottom = Limb(-1);
         var middle = nock ?? (top + bottom) * .5f;
-        Lines.Add(top, middle, new Color32(230, 230, 220, 255), .002f);
-        Lines.Add(middle, bottom, new Color32(230, 230, 220, 255), .002f);
+        Lines.Add(top, middle, new Color32(230, 230, 220, 255), .0025f);
+        Lines.Add(middle, bottom, new Color32(230, 230, 220, 255), .0025f);
+    }
+
+    static void DrawArrow(Vec3 nock, Vec3 dir, bool bright)
+    {
+        var tip = nock + dir * .72f;
+        var shaft = bright ? Gold : new Color32(195, 165, 115, 255);
+        Lines.Add(nock, tip, shaft, .007f);
+        Lines.Add(tip, tip + dir * .05f, new Color32(215, 225, 235, 255), .012f);
+        Lines.Add(nock, nock + dir * .09f, Cyan, .016f);
     }
 
     // The handle runs along -Z of the grip pose, out of the top of the fist. The edge points along +Y.
@@ -327,10 +408,11 @@ sealed class Stage
     {
         Matrix Part(float along, Vec3 size) => Matrix.TRS(grip.position + grip.Forward * along, grip.orientation, size);
         bool struck = attack.Result == "Attack", early = attack.Result == "Early";
-        steel[MatParamName.ColorTint] = struck ? new Color(.45f, 1.4f, 1.3f) : early ? new Color(1.3f, .45f, .35f) : new Color(.82f, .85f, .9f);
-        Mesh.Cube.Draw(leather, Part(-.02f, new Vec3(.03f, .03f, .16f)));
-        Mesh.Cube.Draw(brass, Part(Blade.Grip, new Vec3(.03f, .17f, .025f)));
-        Mesh.Cube.Draw(steel, Part(Blade.Grip + Blade.Length / 2, new Vec3(.009f, .045f, Blade.Length)));
+        steel[MatParamName.ColorTint] = struck ? new Color(.45f, 1.4f, 1.3f) : early ? new Color(1.3f, .45f, .35f) : new Color(.84f, .87f, .92f);
+        Mesh.Cube.Draw(brass, Part(-.11f, new Vec3(.038f, .038f, .032f)));
+        Mesh.Cube.Draw(leather, Part(-.026f, new Vec3(.028f, .028f, .148f)));
+        Mesh.Cube.Draw(brass, Part(Blade.Grip, new Vec3(.036f, .17f, .024f)));
+        bladeMesh.Draw(steel, Matrix.TRS(grip.position + grip.Forward * Blade.Grip, grip.orientation, Vec3.One));
     }
 
     // Every frame of a fast swing sends the blade of the last frame and of this one, relative to
@@ -342,7 +424,23 @@ sealed class Stage
         var hilt = grip.position + grip.Forward * Blade.Grip;
         var tip = hilt + grip.Forward * Blade.Length;
         float dt = Math.Max(Time.Stepf, 1f / 240);
-        if (!blade.Step(hilt, tip, dt, out var lastHilt, out var lastTip)) return;
+        bool active = blade.Step(hilt, tip, dt, out var lastHilt, out var lastTip);
+        if (active)
+        {
+            trail.Enqueue(tip);
+            while (trail.Count > 7) trail.Dequeue();
+            Vec3? prev = null;
+            int idx = 0, count = trail.Count;
+            foreach (var p in trail)
+            {
+                if (prev is Vec3 a)
+                    Lines.Add(a, p, new Color32(90, 235, 225, (byte)(180 * idx / count)), .018f * idx / count);
+                prev = p;
+                idx++;
+            }
+        }
+        else if (trail.Count > 0) trail.Clear();
+        if (!active) return;
         var points = new[] { lastHilt, lastTip, hilt, tip }.Select(p => look.ToDota(p - head.position));
         link.Send($"blade {blade.Id} " + string.Join(" ", points.Select(p => Invariant($"{p.x:F1} {p.y:F1} {p.z:F1}"))));
     }

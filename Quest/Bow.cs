@@ -7,6 +7,7 @@ enum Phase { Empty, Arrow, Draw }
 sealed class Bow
 {
     public Phase Phase { get; private set; }
+    public bool Primed => primed;
     bool held, primed;
     public void Reset() { Phase = Phase.Empty; held = false; primed = false; }
 

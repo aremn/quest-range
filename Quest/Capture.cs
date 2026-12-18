@@ -54,7 +54,21 @@ sealed class Capture : IDisposable
     [DllImport("user32.dll")] static extern bool AttachThreadInput(uint from, uint to, bool attach);
     [DllImport("user32.dll")] static extern bool IsIconic(nint hwnd);
     [DllImport("user32.dll")] static extern bool ShowWindow(nint hwnd, int command);
+    [DllImport("user32.dll")] static extern bool BringWindowToTop(nint hwnd);
     [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct Tex2DDesc
+    {
+        public uint Width, Height, MipLevels, ArraySize, Format, SampleCount, SampleQuality, Usage, BindFlags, CpuAccessFlags, MiscFlags;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct MappedSubresource
+    {
+        public nint Data;
+        public uint RowPitch, DepthPitch;
+    }
 
     // Dota stops drawing while its window is covered or minimized and slows down without focus.
     // Bring it to the front, so the player never leaves the headset for Alt+Tab.
@@ -63,10 +77,21 @@ sealed class Capture : IDisposable
         if (IsIconic(window)) ShowWindow(window, 9);
         var front = GetForegroundWindow();
         if (front == window) return;
-        uint self = GetCurrentThreadId(), owner = GetWindowThreadProcessId(front, out _);
-        AttachThreadInput(self, owner, true);
-        SetForegroundWindow(window);
-        AttachThreadInput(self, owner, false);
+        uint self = GetCurrentThreadId();
+        uint owner = front != 0 ? GetWindowThreadProcessId(front, out _) : 0;
+        uint target = GetWindowThreadProcessId(window, out _);
+        bool attachedOwner = owner != 0 && owner != self && AttachThreadInput(self, owner, true);
+        bool attachedTarget = target != 0 && target != self && target != owner && AttachThreadInput(self, target, true);
+        try
+        {
+            BringWindowToTop(window);
+            SetForegroundWindow(window);
+        }
+        finally
+        {
+            if (attachedTarget) AttachThreadInput(self, target, false);
+            if (attachedOwner) AttachThreadInput(self, owner, false);
+        }
     }
 
     public bool Focused => GetForegroundWindow() == window;
@@ -114,20 +139,36 @@ sealed class Capture : IDisposable
         return result;
     }
 
+    static unsafe nint CreateStaging(int width)
+    {
+        var d3d = Backend.D3D11.D3DDevice;
+        var desc = new Tex2DDesc {
+            Width = (uint)width, Height = 1, MipLevels = 1, ArraySize = 1,
+            Format = 87, // DXGI_FORMAT_B8G8R8A8_UNORM
+            SampleCount = 1, Usage = 3, // D3D11_USAGE_STAGING
+            CpuAccessFlags = 0x20000 // D3D11_CPU_ACCESS_READ
+        };
+        // ID3D11Device::CreateTexture2D, slot 5 in d3d11.h.
+        var create = (delegate* unmanaged[Stdcall]<nint, Tex2DDesc*, nint, nint*, int>)(*(nint**)d3d)[5];
+        nint tex = 0;
+        Marshal.ThrowExceptionForHR(create(d3d, &desc, 0, &tex));
+        return tex;
+    }
+
     // Recent first-person frames stay where they were rendered. They fill the view
     // while the game camera catches up with a fast head turn.
-    public const int History = 4;
+    public const int History = 8;
     readonly IDirect3DDevice device = WrapDevice();
     readonly nint context = ImmediateContext();
+    readonly nint staging;
     readonly GraphicsCaptureItem item;
     readonly Direct3D11CaptureFramePool pool;
     readonly GraphicsCaptureSession session;
     readonly Stopwatch sinceFrame = Stopwatch.StartNew();
-    readonly int left, top;
+    readonly int left, top, sampleWidth;
     readonly Windows.Graphics.SizeInt32 size;
-    readonly Tex sample = new(TexType.ImageNomips, TexFormat.Bgra32);
     readonly Frame[] frames = new Frame[History];
-    Color32[] row;
+    long nextFocusAt;
     int newest = -1;
     public readonly Tex Texture = new(TexType.ImageNomips, TexFormat.Bgra32);
     public static long Now => (long)(Stopwatch.GetTimestamp() * (1000.0 / Stopwatch.Frequency));
@@ -139,6 +180,11 @@ sealed class Capture : IDisposable
     public Capture(nint window)
     {
         this.window = window;
+        if (IsIconic(window))
+        {
+            ShowWindow(window, 9);
+            Thread.Sleep(150);
+        }
         var factory = GraphicsCaptureItem.As<IGraphicsCaptureItemInterop>();
         var ptr = factory.CreateForWindow(window, new Guid("79C3F95B-31F7-4EC2-A464-632EF5D30760"));
         try { item = GraphicsCaptureItem.FromAbi(ptr); }
@@ -156,19 +202,22 @@ sealed class Capture : IDisposable
             top = origin.Y - bounds.Top;
             if (left < 0 || top < 0 || left + client.Right > size.Width || top + client.Bottom > size.Height)
                 throw new IOException("Game viewport exceeds the captured frame.");
+            Texture.AddressMode = TexAddress.Clamp;
             Texture.SetSize(client.Right, client.Bottom);
             for (int i = 0; i < History; i++)
             {
-                frames[i] = new Frame(new Tex(TexType.ImageNomips, TexFormat.Bgra32));
+                frames[i] = new Frame(new Tex(TexType.ImageNomips, TexFormat.Bgra32) { AddressMode = TexAddress.Clamp });
                 frames[i].Texture.SetSize(client.Right, client.Bottom);
             }
-            sample.SetSize(Math.Min(client.Right, client.Right * (FramePose.Cells + 1) / 100), 1);
-            row = new Color32[sample.Width];
+            sampleWidth = Math.Min(client.Right, client.Right * (FramePose.Cells + 1) / 100);
+            staging = CreateStaging(sampleWidth);
         }
         finally { SetThreadDpiAwarenessContext(previous); }
         pool = Direct3D11CaptureFramePool.CreateFreeThreaded(device,
             DirectXPixelFormat.B8G8R8A8UIntNormalized, 2, size);
         session = pool.CreateCaptureSession(item);
+        try { session.IsCursorCaptureEnabled = false; } catch { }
+        try { session.IsBorderRequired = false; } catch { }
         session.StartCapture();
     }
 
@@ -189,7 +238,12 @@ sealed class Capture : IDisposable
             latest = frame;
         }
         if (latest != null) using (latest) ReadFrame(latest);
-        if (sinceFrame.Elapsed.TotalSeconds > 5)
+        if (sinceFrame.Elapsed.TotalSeconds > 1.5 && !Focused && Environment.TickCount64 >= nextFocusAt)
+        {
+            Focus();
+            nextFocusAt = Environment.TickCount64 + 1000;
+        }
+        if (sinceFrame.Elapsed.TotalSeconds > 15)
             throw new IOException("Захват остановился. Разверни окно Dota 2, выбери его и перезапусти Quest Range.");
     }
 
@@ -202,14 +256,22 @@ sealed class Capture : IDisposable
             .GetInterface(new Guid("6F15AAF2-D208-4E89-9AB4-489535D34F9C"));
         try
         {
-            // ID3D11DeviceContext::CopySubresourceRegion, slot 46 in d3d11.h.
+            // ID3D11DeviceContext::CopySubresourceRegion (46), Map (14), Unmap (15) in d3d11.h.
             var copy = (delegate* unmanaged[Stdcall]<nint,nint,int,int,int,int,nint,int,int*,void>)(*(nint**)context)[46];
+            var map = (delegate* unmanaged[Stdcall]<nint,nint,uint,uint,uint,MappedSubresource*,int>)(*(nint**)context)[14];
+            var unmap = (delegate* unmanaged[Stdcall]<nint,nint,uint,void>)(*(nint**)context)[15];
             int stamp = top + Texture.Height / 200;
-            int* box = stackalloc int[] { left, stamp, 0, left + sample.Width, stamp + 1, 1 };
-            copy(context, sample.GetNativeSurface(), 0, 0, 0, 0, texture, 0, box);
-            sample.GetColorData(ref row);
+            int* box = stackalloc int[] { left, stamp, 0, left + sampleWidth, stamp + 1, 1 };
+            copy(context, staging, 0, 0, 0, 0, texture, 0, box);
+            FramePose? decoded = null;
+            MappedSubresource mapped = default;
+            if (map(context, staging, 0, 1, 0, &mapped) >= 0)
+            {
+                try { decoded = FramePose.Decode(new ReadOnlySpan<Color32>((void*)mapped.Data, sampleWidth), Texture.Width); }
+                finally { unmap(context, staging, 0); }
+            }
             var target = Texture;
-            if (FramePose.Decode(row, Texture.Width) is FramePose pose
+            if (decoded is FramePose pose
                 && (newest < 0 || frames[newest].Pose.Seq != pose.Seq))
             {
                 newest = (newest + 1) % History;
@@ -239,6 +301,7 @@ sealed class Capture : IDisposable
     {
         session.Dispose();
         pool.Dispose();
+        if (staging != 0) Marshal.Release(staging);
         Marshal.Release(context);
         device.Dispose();
     }

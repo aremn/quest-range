@@ -4,7 +4,7 @@ local LEVEL = 8 -- camera pitch of the first-person view with the head held leve
 local EYE = 140 -- first-person camera height above the hero's origin, held by Panorama
 local view, yaw, pitch, rapidUntil, readyAt, nextShot = false, 0, LEVEL, 0, 0, 0
 local session, period, feedback, feedbackUntil = nil, 0, "Idle", 0
-local swing, swingDone, switching = -1, true, false
+local swing, swingDone, swingRange, switching = -1, true, false, false
 local archers = { [6] = true, [21] = true }
 local atan2 = math.atan2 or math.atan
 
@@ -90,7 +90,7 @@ end
 -- The headset sends hilt and tip from its last frame and from this one, relative to the eye.
 -- A strike counts once per swing, when the swept blade covers an enemy within attack range.
 local function blade(hero, now, id, v)
-    if id ~= swing then swing, swingDone = id, false end
+    if id ~= swing then swing, swingDone, swingRange = id, false, false end
     if swingDone then return end
     local origin = hero:GetAbsOrigin()
     local eye = origin + Vector(0, 0, EYE)
@@ -100,24 +100,34 @@ local function blade(hero, now, id, v)
         DOTA_UNIT_TARGET_TEAM_ENEMY, DOTA_UNIT_TARGET_HERO + DOTA_UNIT_TARGET_BASIC + DOTA_UNIT_TARGET_BUILDING,
         DOTA_UNIT_TARGET_FLAG_FOW_VISIBLE + DOTA_UNIT_TARGET_FLAG_NO_INVIS + DOTA_UNIT_TARGET_FLAG_NOT_ATTACK_IMMUNE,
         FIND_CLOSEST, false)
+    local farHit = false
     for _, unit in ipairs(units) do
         if unit:IsAlive() and not unit:IsInvulnerable() then
-            for s = 0, 4 do
-                local k = s / 4
-                local hilt = Vector(v[1] + (v[7]-v[1])*k, v[2] + (v[8]-v[2])*k, v[3] + (v[9]-v[3])*k)
-                local tip = Vector(v[4] + (v[10]-v[4])*k, v[5] + (v[11]-v[5])*k, v[6] + (v[12]-v[6])*k)
-                for t = 0, 6 do
-                    if covers(unit, eye, hilt + (tip - hilt) * (t / 6)) then
-                        swingDone = true
-                        if (unit:GetAbsOrigin() - origin):Length2D() > reach + unit:GetHullRadius() then
-                            return report(hero, now, "Range")
+            local inRange = (unit:GetAbsOrigin() - origin):Length2D() <= reach + unit:GetHullRadius()
+            if inRange or not (farHit or swingRange) then
+                for s = 0, 4 do
+                    local k = s / 4
+                    local hilt = Vector(v[1] + (v[7]-v[1])*k, v[2] + (v[8]-v[2])*k, v[3] + (v[9]-v[3])*k)
+                    local tip = Vector(v[4] + (v[10]-v[4])*k, v[5] + (v[11]-v[5])*k, v[6] + (v[12]-v[6])*k)
+                    for t = 0, 6 do
+                        if covers(unit, eye, hilt + (tip - hilt) * (t / 6)) then
+                            if inRange then
+                                swingDone = true
+                                if ready(hero, now) then attack(hero, unit, now, false) end
+                                return
+                            end
+                            farHit = true
+                            break
                         end
-                        if ready(hero, now) then attack(hero, unit, now, false) end
-                        return
                     end
+                    if farHit and not inRange then break end
                 end
             end
         end
+    end
+    if farHit and not swingRange then
+        swingRange = true
+        report(hero, now, "Range")
     end
 end
 
@@ -127,12 +137,21 @@ local function pick(hero, name)
     switching = true
     PrecacheUnitByNameAsync(name, function()
         switching = false
+        if view then return end
         local old = PlayerResource:GetSelectedHeroEntity(playerID)
         if not old or old:GetUnitName() == name then return end
+        local pos, fwd = old:GetAbsOrigin(), old:GetForwardVector()
         local new = PlayerResource:ReplaceHeroWith(playerID, name, old:GetGold(), old:GetCurrentXP())
         if not new then return end
+        if (new:GetAbsOrigin() - pos):Length2D() > 32 and FindClearSpaceForUnit then
+            FindClearSpaceForUnit(new, pos, true)
+        end
+        if new.SetForwardVector and fwd then new:SetForwardVector(fwd) end
         UTIL_Remove(old)
-        report(new, GameRules:GetGameTime(), "Idle")
+        local now = GameRules:GetGameTime()
+        nextShot, period = now, 0
+        send("qr_focus", {})
+        report(new, now, "Idle")
     end, playerID)
 end
 
@@ -151,7 +170,7 @@ local function input(_, action, ...)
     if action == "hero" and not view and args[1] and args[1]:match("^[a-z_]+$") then
         return pick(hero, "npc_dota_hero_" .. args[1])
     end
-    if action == "view" and kind(hero) ~= 0 then
+    if action == "view" and not switching and kind(hero) ~= 0 then
         view, pitch = not view, LEVEL
         -- Start the first-person view where the hero is facing. The tactical map keeps north up.
         local f = hero:GetForwardVector()
@@ -207,7 +226,8 @@ local function shoot(_, args)
         or target:IsInvulnerable() or target:IsAttackImmune()
         or target:GetTeamNumber() == hero:GetTeamNumber() or not hero:CanEntityBeSeenByMyTeam(target)
         then return report(hero, now, "Miss") end
-    if (hero:GetAbsOrigin() - target:GetAbsOrigin()):Length2D() > hero:Script_GetAttackRange() then
+    local targetHull = target.GetHullRadius and target:GetHullRadius() or 0
+    if (hero:GetAbsOrigin() - target:GetAbsOrigin()):Length2D() > hero:Script_GetAttackRange() + hero:GetHullRadius() + targetHull then
         return report(hero, now, "Range")
     end
     attack(hero, target, now, true)

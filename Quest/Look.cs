@@ -62,7 +62,11 @@ sealed class Look
     }
 
     // Turn the body right (1) or left (-1). The world rotates around the player.
-    public void Turn(int direction) => Body = Wrap(Body - 30 * direction);
+    public void Turn(int direction)
+    {
+        Body = Wrap(Body - 30 * direction);
+        nextAt = 0;
+    }
 
     public float CameraYaw(Vec3 forward) => Wrap(Body + Yaw(anchor, forward));
 
@@ -115,6 +119,32 @@ sealed class Look
             up.x * s, up.y * s, up.z * s, 0,
             -forward.x * distance, -forward.y * distance, -forward.z * distance, 0,
             eye.x, eye.y, eye.z, 1);
+    }
+
+    // Where a ray from a hand (origin, dir) lands on the first-person image plane (or sphere fallback).
+    // Sending the direction from the eye to this point removes hand-to-eye parallax when aiming.
+    public Vec3 AimPoint(FramePose? pose, Vec3 origin, Vec3 dir, Vec3 eye, float distance)
+    {
+        var d = dir.Normalized;
+        if (pose is FramePose p)
+        {
+            var normal = Direction(p.Yaw, p.Pitch);
+            float denom = Vec3.Dot(d, normal);
+            if (denom > .15f)
+            {
+                float t = Vec3.Dot(eye + normal * distance - origin, normal) / denom;
+                if (t > .2f && t < distance * 4) return origin + d * t;
+            }
+        }
+        var m = origin - eye;
+        float b = Vec3.Dot(m, d), c = Vec3.Dot(m, m) - distance * distance;
+        float disc = b * b - c;
+        if (disc >= 0)
+        {
+            float t = -b + MathF.Sqrt(disc);
+            if (t > .2f) return origin + d * t;
+        }
+        return origin + d * distance;
     }
 
     public Panel Map(float aspect) => new(
