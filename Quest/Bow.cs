@@ -12,6 +12,9 @@ sealed class Bow
     float grabbed;
     public void Reset() { Phase = Phase.Empty; held = false; primed = false; }
 
+    public static string Shot(Vec3 start, Vec3 ray) =>
+        FormattableString.Invariant($"shot {start.x:F2} {start.y:F2} {start.z:F2} {ray.x:F2} {ray.y:F2} {ray.z:F2}");
+
     public static bool AtString(Vec3 grip, Vec3 center, Vec3 hand) =>
         (center - hand).Magnitude <= .14f || (grip - hand).Magnitude <= .14f;
 

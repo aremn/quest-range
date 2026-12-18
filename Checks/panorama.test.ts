@@ -21,7 +21,7 @@ function decode(cells: { style: Record<string, string> }[]) {
     return { seq: take(0, 8), yaw: take(8, 12) * 360 / 4096, pitch: take(20, 9) / 4 - 40, focal: take(29, 10) / 1024 };
 }
 
-test("Panorama drives the first-person camera, stamps its pose and maps shots and clicks", () => {
+test("Panorama drives the first-person camera, stamps its pose and maps tactical clicks", () => {
     const events: Record<string, (data: object) => void> = {};
     const calls: unknown[] = [];
     const camera = { yaw: 0, pitch: 60, look: [0, 0], offset: 0, distance: 1200 };
@@ -33,7 +33,6 @@ test("Panorama drives the first-person camera, stamps its pose and maps shots an
     let hud = true;
     let frame: (() => void) | undefined;
     let target = false;
-    let picked: number[] = [];
     // A pinhole camera at the look-at point pulled back along the view, lifted by the height offset.
     function position() {
         const f = forward(camera.yaw, camera.pitch);
@@ -61,7 +60,6 @@ test("Panorama drives the first-person camera, stamps its pose and maps shots an
         Players: { GetPlayerHeroEntityIndex: () => 52, GetLocalPlayer: () => 0 },
         GameEvents: {
             Subscribe(name: string, fn: (data: object) => void) { events[name] = fn; },
-            SendCustomGameEventToServer(name: string, data: object) { calls.push([name, data]); },
         },
         Entities: { IsEnemy: () => true, IsAlive: () => true, IsValidEntity: () => true,
             GetAbsOrigin: (id: number) => id === 77 ? [10, 320, 100] : origin,
@@ -77,7 +75,7 @@ test("Panorama drives the first-person camera, stamps its pose and maps shots an
             DOTA_DEFAULT_UI_INVENTORY_COURIER: 9, DOTA_DEFAULT_UI_TOP_MENU_BUTTONS: 18 },
         GameUI: {
             SetDefaultUIEnabled(part: number, on: boolean) { expect(Number.isInteger(part)).toBe(true); hud = on; },
-            FindScreenEntities(pos: number[]) { picked = pos; return target ? [{ entityIndex: 42, accurateCollision: true }] : []; },
+            FindScreenEntities() { return target ? [{ entityIndex: 42, accurateCollision: true }] : []; },
             GetScreenWorldPosition: ([x, y]: number[]) => [x, y, 0],
             SetCameraYaw(yaw: number) { camera.yaw = yaw; }, SetCameraTarget() {},
             SetCameraPitchMin(pitch: number) { camera.pitch = pitch; }, SetCameraPitchMax(pitch: number) { expect(pitch).toBe(camera.pitch); },
@@ -90,7 +88,7 @@ test("Panorama drives the first-person camera, stamps its pose and maps shots an
     });
 
     // Tactical: the panel point becomes a move or an attack order.
-    const point = { x: .25, y: .75, shot: 0 };
+    const point = { x: .25, y: .75 };
     events.qr_point(point);
     expect(calls.pop()).toMatchObject({ Position: [300, 600, 0], OrderType: 1, UnitIndex: 52 });
     target = true;
@@ -160,21 +158,6 @@ test("Panorama drives the first-person camera, stamps its pose and maps shots an
     origin = [10, 20, 100];
     frame!(); frame!();
     expect(tag.visible).toBe(true);
-
-    // A shot along the view lands at the centre of the screen; one behind the camera finds nothing.
-    calls.length = 0;
-    events.qr_point({ yaw: 359.5, pitch: 0, shot: 1 });
-    expect(picked[0]).toBeCloseTo(W / 2);
-    expect(picked[1]).toBeCloseTo(H / 2);
-    expect(calls.pop()).toEqual(["qr_shoot", { target: 42 }]);
-    events.qr_point({ yaw: 10, pitch: 5, shot: 1 });
-    expect(picked[0]).toBeLessThan(W / 2);
-    expect(picked[1]).toBeGreaterThan(H / 2);
-    events.qr_point({ yaw: 180, pitch: 0, shot: 1 });
-    expect(calls.pop()).toEqual(["qr_shoot", { target: -1 }]);
-    target = false;
-    events.qr_point({ yaw: 359.5, pitch: 0, shot: 1 });
-    expect(calls.pop()).toEqual(["qr_shoot", { target: -1 }]);
 
     // Back to the map.
     calls.length = 0;

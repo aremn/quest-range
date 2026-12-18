@@ -71,15 +71,16 @@ local function attack(hero, target, now, projectile)
     report(hero, now, "Attack")
 end
 
--- Visible models are wider than their collision hulls and about this tall. The headset shows the
--- game as a flat image seen from the eye, so a blade point strikes the model it covers: the ray
--- from the eye through the point passes through the model's cylinder.
+-- Both weapons intersect the same visible target cylinders.
 local function covers(unit, eye, d)
     local o = unit:GetAbsOrigin()
     local r = unit:GetHullRadius() * 2 + 12
     local top = unit:IsBuilding() and 320 or unit:IsHero() and 190 or 130
     local dd = d.x*d.x + d.y*d.y
-    if dd < 1 then return false end
+    if dd < 1 then
+        return (eye - o):Length2D() <= r and
+            ((d.z > 0 and eye.z <= o.z + top) or (d.z < 0 and eye.z >= o.z - 24))
+    end
     local wx, wy = o.x - eye.x, o.y - eye.y
     local t = (wx*d.x + wy*d.y) / dd
     local cx, cy = wx - t*d.x, wy - t*d.y
@@ -91,6 +92,13 @@ local function covers(unit, eye, d)
     return math.max(z1, z2) >= o.z - 24 and math.min(z1, z2) <= o.z + top
 end
 
+local function enemies(hero, origin, reach)
+    return FindUnitsInRadius(hero:GetTeamNumber(), origin, nil, reach + 1200,
+        DOTA_UNIT_TARGET_TEAM_ENEMY, DOTA_UNIT_TARGET_HERO + DOTA_UNIT_TARGET_BASIC + DOTA_UNIT_TARGET_BUILDING,
+        DOTA_UNIT_TARGET_FLAG_FOW_VISIBLE + DOTA_UNIT_TARGET_FLAG_NO_INVIS + DOTA_UNIT_TARGET_FLAG_NOT_ATTACK_IMMUNE,
+        FIND_CLOSEST, false)
+end
+
 -- The headset sends hilt and tip from its last frame and from this one, relative to the eye,
 -- then how far the eye has moved from its place above the hero.
 -- A strike counts once per swing, when the swept blade covers an enemy within attack range.
@@ -100,11 +108,7 @@ local function blade(hero, now, id, v)
     local origin = hero:GetAbsOrigin()
     local eye = origin + Vector(v[13], v[14], EYE + v[15])
     local reach = hero:Script_GetAttackRange() + hero:GetHullRadius()
-    -- Search past the reach, so a blade over a distant enemy says it is out of range.
-    local units = FindUnitsInRadius(hero:GetTeamNumber(), origin, nil, reach + 1200,
-        DOTA_UNIT_TARGET_TEAM_ENEMY, DOTA_UNIT_TARGET_HERO + DOTA_UNIT_TARGET_BASIC + DOTA_UNIT_TARGET_BUILDING,
-        DOTA_UNIT_TARGET_FLAG_FOW_VISIBLE + DOTA_UNIT_TARGET_FLAG_NO_INVIS + DOTA_UNIT_TARGET_FLAG_NOT_ATTACK_IMMUNE,
-        FIND_CLOSEST, false)
+    local units = enemies(hero, origin, reach)
     local farHit = false
     for _, unit in ipairs(units) do
         if unit:IsAlive() and not unit:IsInvulnerable() then
@@ -154,7 +158,7 @@ local function pick(hero, name)
         if new.SetForwardVector and fwd then new:SetForwardVector(fwd) end
         UTIL_Remove(old)
         local now = GameRules:GetGameTime()
-        if kind(hero) == 1 then nextShot, period = now, 0 end
+        nextShot, period = now, 0
         send("qr_focus", {})
         report(new, now, "Idle")
     end, playerID)
@@ -222,9 +226,27 @@ local function input(_, action, ...)
         camera()
         return
     end
-    if action == "miss" and view and kind(hero) == 1 then
-        if ready(hero, now) then report(hero, now, "Miss") end
-        return
+    if action == "shot" and view and kind(hero) == 1 and #args == 6 then
+        local v = {}
+        for i = 1, 6 do
+            local n = tonumber(args[i])
+            if not n or not (math.abs(n) <= 400) then return end
+            v[i] = n
+        end
+        if not ready(hero, now) then return end
+        local origin = hero:GetAbsOrigin()
+        local start = origin + Vector(v[1], v[2], EYE + v[3])
+        local ray = Vector(v[4], v[5], v[6])
+        local reach = hero:Script_GetAttackRange() + hero:GetHullRadius()
+        for _, unit in ipairs(enemies(hero, origin, reach)) do
+            if unit:IsAlive() and not unit:IsInvulnerable() and covers(unit, start, ray) then
+                if (unit:GetAbsOrigin() - origin):Length2D() > reach + unit:GetHullRadius() then
+                    return report(hero, now, "Range")
+                end
+                return attack(hero, unit, now, true)
+            end
+        end
+        return report(hero, now, "Miss")
     end
     if action == "blade" and view and kind(hero) == 2 and x and #args == 16 then
         local v = {}
@@ -244,31 +266,9 @@ local function input(_, action, ...)
         hero:MoveToPosition(hero:GetAbsOrigin() + dir * 160)
     elseif action == "stop" then
         hero:Stop()
-    elseif action == "shot" and view and kind(hero) == 1 and x and y and y >= -60 and y <= 89 then
-        -- An absolute direction. Panorama projects it through the camera of its current frame.
-        if ready(hero, now) then send("qr_point", { yaw = x % 360, pitch = y, shot = 1 }) end
     elseif action == "click" and not view and x and y and x >= 0 and x <= 1 and y >= 0 and y <= 1 then
-        send("qr_point", { x = x, y = y, shot = 0 })
+        send("qr_point", { x = x, y = y })
     end
-end
-
-local function shoot(_, args)
-    if args.PlayerID ~= playerID or not view or GameRules:IsGamePaused() then return end
-    local hero = PlayerResource:GetSelectedHeroEntity(playerID)
-    local now = GameRules:GetGameTime()
-    if kind(hero) ~= 1 or not ready(hero, now) then return end
-    local id = tonumber(args.target)
-    if not id or id <= 0 or id ~= math.floor(id) then return report(hero, now, "Miss") end
-    local target = EntIndexToHScript(id)
-    if not target or not target.IsBaseNPC or not target:IsBaseNPC() or not target:IsAlive()
-        or target:IsInvulnerable() or target:IsAttackImmune()
-        or target:GetTeamNumber() == hero:GetTeamNumber() or not hero:CanEntityBeSeenByMyTeam(target)
-        then return report(hero, now, "Miss") end
-    local targetHull = target.GetHullRadius and target:GetHullRadius() or 0
-    if (hero:GetAbsOrigin() - target:GetAbsOrigin()):Length2D() > hero:Script_GetAttackRange() + hero:GetHullRadius() + targetHull then
-        return report(hero, now, "Range")
-    end
-    attack(hero, target, now, true)
 end
 
 function Activate()
@@ -284,6 +284,5 @@ function Activate()
     -- Picked without the mouse, so the player never leaves the headset.
     GameRules:GetGameModeEntity():SetCustomGameForceHero("npc_dota_hero_juggernaut")
     Convars:RegisterCommand("quest_range", input, "Quest Range local controller", 0)
-    CustomGameEventManager:RegisterListener("qr_shoot", shoot)
     print("QUEST_RANGE loaded")
 end

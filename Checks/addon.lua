@@ -1,4 +1,4 @@
-local tools, cmd, shoot, event, time, hits, printed, forced = false, nil, nil, nil, 1, 0, nil, nil
+local tools, cmd, event, time, hits, printed, forced = false, nil, nil, 1, 0, nil, nil
 local function noop() end
 function class(t) return t end
 function LinkLuaModifier(_, file) dofile("game/dota_addons/quest_range/scripts/vscripts/" .. file .. ".lua") end
@@ -31,11 +31,10 @@ GameRules = { SetCustomGameSetupTimeout=noop, SetHeroSelectionTime=noop, SetPreG
     GetGameModeEntity=function() return { SetCustomGameForceHero=function(_, name) forced = name end } end }
 Convars = { RegisterCommand=function(_, name, fn) assert(name == "quest_range"); cmd = fn end }
 CustomGameEventManager = {
-    RegisterListener=function(_, name, fn) assert(name == "qr_shoot"); shoot = fn end,
     Send_ServerToPlayer=function(_, _, name, data) event = {name, data} end
 }
 
-local id, distance, ranged, disarmed, forward, hidden = 6, 200, true, false, Vector(1, 0, 0), false
+local id, ranged, disarmed, forward, hidden = 6, true, false, Vector(1, 0, 0), false
 local struck, projectile, moved, reach, gestures
 local hero = {
     GetHeroID=function() return id end, IsRangedAttacker=function() return ranged end, IsAlive=yes,
@@ -53,12 +52,6 @@ local function addModifier(self, _, _, name) self.mod = name end
 local function removeModifier(self, name) assert(self.mod == name); self.mod = nil end
 hero.AddNewModifier, hero.RemoveModifierByName = addModifier, removeModifier
 PlayerResource = { SetCustomTeamAssignment=noop, GetSelectedHeroEntity=function() return selected end, GetPlayer=yes }
-local archerTarget = { IsBaseNPC=yes, IsAlive=yes, IsInvulnerable=no, IsAttackImmune=no,
-    GetTeamNumber=function() return 3 end, GetAbsOrigin=function() return Vector(0, distance, 0) end }
-function EntIndexToHScript(i)
-    assert(i == 99)
-    return archerTarget
-end
 local function unit(x, y, invulnerable)
     return { IsAlive=yes, IsInvulnerable=function() return invulnerable end, IsBuilding=no, IsHero=no,
         GetHullRadius=function() return 16 end, GetAbsOrigin=function() return Vector(x, y, 0) end }
@@ -87,12 +80,12 @@ end
 
 dofile("game/dota_addons/quest_range/scripts/vscripts/addon_game_mode.lua")
 Activate()
-assert(not cmd and not shoot)
+assert(not cmd)
 tools=true
 Activate()
 assert(forced == "npc_dota_hero_juggernaut", "hero picked without the mouse")
 cmd(nil,"click","0.15","0.85")
-assert(event[1] == "qr_point" and event[2].shot == 0)
+assert(event[1] == "qr_point" and event[2].x == .15)
 id=1
 cmd(nil,"view")
 assert(event[1] == "qr_point" and not hidden)
@@ -111,34 +104,37 @@ assert(ahead.mod == "modifier_qr_bar" and modifier_qr_bar:CheckState()[MODIFIER_
 assert(event[1] == "qr_bars" and event[2].ids == "77")
 cmd(nil,"click","0.15","0.85")
 assert(event[1] == "qr_bars")
-cmd(nil,"miss")
-assert(printed:match("Free Miss 270$"), printed)
-cmd(nil,"shot","30.5","12")
-assert(event[1] == "qr_point" and event[2].shot == 1 and event[2].yaw == 30.5 and event[2].pitch == 12)
-local shot = { PlayerID=0, target=99 }
-shoot(nil, { PlayerID=1, target=99 })
-distance=700
-shoot(nil, shot)
+local function shot()
+    cmd(nil, "shot", "12.00", "0.00", "-20.00", "0.00", "87.50", "0.00")
+end
+cmd(nil, "shot", "12", "1")
+cmd(nil, "shot", "401", "0", "0", "0", "87", "0")
+assert(hits == 0, "malformed shots ignored")
+enemies = { unit(0,700) }
+shot()
 assert(printed:match("Free Range 270$"), printed)
-shoot(nil,{PlayerID=0,target=-1})
+enemies = { unit(0,120,true), unit(0,-100), unit(0,200) }
+cmd(nil,"shot","100","0","-20","0","87","0")
 assert(printed:match("Free Miss 270$"), printed)
-assert(hits == 0)
-distance=200
-shoot(nil, shot)
+cmd(nil,"shot","0","0","0","0","87","20")
+assert(printed:match("Free Miss 270$") and hits == 0, printed)
+shot()
+assert(struck == enemies[3], "bow ray hits visible target without screen picking")
+enemies = { ahead }
 assert(printed:match("1500 1500 Free Attack 270$"), printed)
-shoot(nil, shot)
+shot()
 assert(printed:match("1500 1500 Free Early 270$"), printed)
 assert(hits == 1 and projectile == true)
 cmd(nil, "rapid")
-shoot(nil, shot)
+shot()
 time=1.2
-shoot(nil, shot)
+shot()
 assert(hits == 3)
 time=8
 cmd(nil, "rapid")
-shoot(nil, shot)
+shot()
 time=8.3
-shoot(nil, shot)
+shot()
 assert(hits == 4)
 across(1, -30)
 assert(hits == 4, "archers have no blade")
@@ -159,7 +155,7 @@ cmd(nil,"view")
 assert(event[2].eye == 0 and event[2].yaw == 0 and not hidden)
 assert(not hero.mod and not ahead.mod)
 time=11
-shoot(nil,shot)
+shot()
 assert(hits == 4)
 cmd(nil, "look", "60", "20")
 assert(event[2].eye == 0 and event[2].yaw == 0)
@@ -172,7 +168,7 @@ cmd(nil, "view")
 assert(event[2].eye == 1 and event[2].yaw == 0 and hidden)
 cmd(nil,"ping","7")
 assert(printed == "QUEST_RANGE 7 1 0 11 2 8 0 1500 Free Idle 0", printed)
-shoot(nil, shot)
+shot()
 assert(hits == 4)
 cmd(nil, "blade", "3", "1", "2", "3")
 blade(3, 40, 30, -40, 90, 100, -30, -40, 30, -40, -90, 100, 500)
@@ -240,7 +236,7 @@ local drow = { GetHeroID=function() return 6 end, IsRangedAttacker=yes, IsAlive=
     AddNoDraw=function() archerHidden = true end, RemoveNoDraw=function() archerHidden = false end }
 function FindClearSpaceForUnit(unit, pos) movedTo = pos; drowPos = pos end
 function PrecacheUnitByNameAsync(name, fn, pid) assert(pid == 0 and name == "npc_dota_hero_drow_ranger"); pendingPrecache = fn end
-function UTIL_Remove(unit) removed = unit end
+function UTIL_Remove(unit) removed = unit; unit.IsRangedAttacker = function() error("removed hero") end end
 hero.GetUnitName = function() return "npc_dota_hero_juggernaut" end
 hero.GetGold = function() return 625 end
 hero.GetCurrentXP = function() return 230 end
@@ -265,4 +261,4 @@ assert(replaced[1] == 0 and replaced[2] == "npc_dota_hero_drow_ranger" and repla
 assert(removed == hero and not archerHidden and movedTo and movedTo.x == 0 and movedTo.y == 0, "old hero removed and position preserved")
 assert(event[1] == "qr_focus", "camera focuses new hero in map view")
 assert(printed:match("^QUEST_RANGE 9 0 %d+ %d+ 1 6 "), printed)
-io.write("PASS Tools gate, forced hero, hero switch, hero gate, hidden hero, ping, aim, range, owner, cooldown, rapid, head look, move, blade cover, reach, one strike per swing, view exit\n")
+io.write("PASS Tools gate, forced hero, hero switch, hero gate, hidden hero, ping, 3D bow ray, range, cooldown, rapid, head look, move, blade cover, reach, one strike per swing, view exit\n")

@@ -25,6 +25,8 @@ sealed class Stage : IDisposable
     readonly Material steel = Lit(new Color(.82f, .85f, .9f)), brass = Lit(new Color(.8f, .6f, .25f)),
         leather = Lit(new Color(.28f, .17f, .1f));
     readonly Bow bow = new();
+    Vec3 arrowStart, arrowDirection;
+    double releasedAt = double.NegativeInfinity;
     readonly Look look = new();
     readonly Blade blade = new();
     readonly Queue<Vec3> trail = new();
@@ -139,6 +141,7 @@ sealed class Stage : IDisposable
     void ResetHands()
     {
         bow.Reset();
+        releasedAt = double.NegativeInfinity;
         blade.Reset();
         trail.Clear();
     }
@@ -311,7 +314,7 @@ sealed class Stage : IDisposable
         bool stereo = eye && bridge.Hooked;
         if (stereo && entered && !toggleView) (world ??= new WorldLayer(bridge)).Publish(look);
         else bridge.Idle();
-        // Walking, shots and health bars use the Panorama camera in both cases.
+        // Walking and health bars use the Panorama camera in both cases.
         // Send the current head pose before WGC's synchronous D3D11 Map can stall this thread.
         if (eye && entered && !toggleView && look.Step(head.Forward, Time.Total) is string command) link.Send(command);
         Renderer.ClearColor = Background;
@@ -370,16 +373,7 @@ sealed class Stage : IDisposable
         }
         if (eye && state.Kind == Kind.Bow)
         {
-            var (shot, aim) = Archery(left, right, state, head);
-            if (shot)
-            {
-                if (aim is Vec3 d)
-                {
-                    var (yaw, pitch) = look.Angles(d);
-                    link.Send(Invariant($"shot {yaw:F1} {pitch:F1}"));
-                }
-                else link.Send("miss");
-            }
+            Archery(left, right, state, head, stereo);
             return;
         }
         bow.Reset();
@@ -405,7 +399,7 @@ sealed class Stage : IDisposable
         if (fire) link.Send(Invariant($"click {uv.x:F5} {uv.y:F5}"));
     }
 
-    (bool Fire, Vec3? Aim) Archery(Controller left, Controller right, State state, Pose head)
+    void Archery(Controller left, Controller right, State state, Pose head, bool stereo)
     {
         var side = new Vec3(head.Right.x, 0, head.Right.z);
         side = side.Magnitude > .01f ? side.Normalized : Vec3.Cross(look.Anchor, Vec3.Up);
@@ -425,17 +419,33 @@ sealed class Stage : IDisposable
             Lines.Add(shoulder, shoulder - Vec3.Up * .26f, atShoulder ? Gold : new Color32(110, 74, 42, 200), .045f);
         if (bow.Phase == Phase.Arrow)
             archer.Arrow(r, right.aim.Forward);
-        Vec3? aimDir = null;
+        double flight = Time.Total - releasedAt;
+        if (flight < .14 && !drawing && bow.Phase == Phase.Empty)
+            archer.Arrow(arrowStart + arrowDirection * (float)(flight * 20), arrowDirection);
         if (drawing || (fire && delta.Magnitude > .05f))
         {
             var dir = delta.Normalized;
             if (drawing) archer.Arrow(r, dir);
-            FramePose? newest = capture.Posed > 0 ? capture.Frames().First().Pose : null;
-            var hit = look.AimPoint(newest, l, dir, head.position, Screen);
-            aimDir = hit - head.position;
+            var hit = l + dir * Screen;
+            if (!stereo)
+            {
+                FramePose? newest = capture.Posed > 0 ? capture.Frames().First().Pose : null;
+                hit = look.AimPoint(newest, l, dir, head.position, Screen);
+            }
+            if (fire)
+            {
+                var start = stereo ? look.Offset(l) : Vec3.Zero;
+                var ray = look.ToDota(stereo ? dir : (hit - head.position).Normalized);
+                link.Send(Bow.Shot(start, ray));
+                if (state.Attack.Lock == "Free" && state.Attack.Remaining(Environment.TickCount64) == 0)
+                {
+                    (arrowStart, arrowDirection, releasedAt) = (r, dir, Time.Total);
+                    archer.Arrow(r, dir);
+                }
+            }
             if (drawing)
             {
-                var dotColor = rapid || bow.Primed ? Gold : Cyan;
+                var dotColor = bow.Primed ? Gold : Cyan;
                 var back = (l - hit).Normalized;
                 var show = hit + back * .03f;
                 var rightAxis = Vec3.Cross(back, Vec3.Up);
@@ -446,7 +456,6 @@ sealed class Stage : IDisposable
                 Lines.Add(show - upAxis * .035f, show + upAxis * .035f, dotColor, .005f);
             }
         }
-        return (fire, aimDir);
     }
 
     internal void DrawBow(Controller left, Vec3? nock) => rigs[6].Bow(left.pose, nock, false);

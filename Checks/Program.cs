@@ -26,6 +26,8 @@ static class Checks
         if (args is ["--eyes", var standIn]) { EyeChecks.Transport(standIn); return; }
         if (args is ["--stereo-live", var eyeFolder, var soak]) { EyeChecks.Live(eyeFolder, int.Parse(soak)); return; }
         TestSetup();
+        Check(Bow.Shot(new Vec3(12, 0, -20), new Vec3(0, 87.5f, 0)) == "shot 12.00 0.00 -20.00 0.00 87.50 0.00",
+            "bow sends the same 3D ray under any locale");
         var b = new Bow();
         bool Draw(bool shoulder, float length, bool rapid = false)
         {

@@ -166,21 +166,11 @@
     });
 
     GameEvents.Subscribe("qr_point", function (e) {
-        let pos;
-        if (e.shot === 1) {
-            // Project the aim direction through the current camera.
-            const c = GameUI.GetCameraPosition(), f = forward(e.yaw, e.pitch);
-            const w = [c[0] + f[0] * 1000, c[1] + f[1] * 1000, c[2] + f[2] * 1000];
-            pos = [Game.WorldToScreenX(w[0], w[1], w[2]), Game.WorldToScreenY(w[0], w[1], w[2])];
-        } else pos = [e.x * Game.GetScreenWidth(), e.y * Game.GetScreenHeight()];
+        const pos = [e.x * Game.GetScreenWidth(), e.y * Game.GetScreenHeight()];
         const onScreen = pos[0] >= 0 && pos[1] >= 0 && pos[0] < Game.GetScreenWidth() && pos[1] < Game.GetScreenHeight();
         const hit = onScreen ? GameUI.FindScreenEntities(pos).find(function (item) {
             return item.accurateCollision && Entities.IsEnemy(item.entityIndex) && Entities.IsAlive(item.entityIndex);
         }) : null;
-        if (e.shot === 1) {
-            GameEvents.SendCustomGameEventToServer("qr_shoot", { target: hit ? hit.entityIndex : -1 });
-            return;
-        }
         const orders = dotaunitorder_t;
         const point = GameUI.GetScreenWorldPosition(pos);
         if (!hit && !point) return;
