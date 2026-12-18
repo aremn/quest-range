@@ -4,7 +4,7 @@
 
 ## Где работать
 
-- На этом ПК открой `$HOME\.codex\worktrees\5c40\Dota VR`. Свежая сборка — `out\Quest.exe` и `out\Quest-Range-Windows-x64.zip`. Локальная `main` в другом worktree устарела.
+- На этом ПК открой `$HOME\.codex\worktrees\5c40\Dota VR`. Свежая сборка — `out\Quest.exe` и `out\Quest-Range-Windows-x64.zip`. Ярлык «Quest Range» на рабочем столе владельца запускает `out\single\Quest.exe` (его пересобирает `.\Pack.ps1`), не держи клиент открытым во время упаковки. Локальная `main` в другом worktree устарела.
 - На другом ПК выполни `git clone -b codex/quest-range https://github.com/aremn/quest-range.git`. Из корня проекта запусти `.\Pack.ps1` в PowerShell с .NET 9 SDK. Результат — `out\Quest-Range-Windows-x64.zip`. Пересобирай после изменений Lua, JS или XML, они встроены в EXE.
 - Windows 11 x64 22H2+, Steam, Dota 2 и Workshop Tools DLC. На этом ПК Quest 2 подключался через Steam Link, активный OpenXR — SteamVR. Установка описана в [agent.md](agent.md), управление в [START.txt](START.txt).
 
