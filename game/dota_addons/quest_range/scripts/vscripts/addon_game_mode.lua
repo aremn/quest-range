@@ -202,6 +202,8 @@ function Activate()
     GameRules:SetStrategyTime(0)
     GameRules:SetShowcaseTime(0)
     GameRules:SetPreGameTime(5)
+    -- Picked without the mouse, so the player never leaves the headset.
+    GameRules:GetGameModeEntity():SetCustomGameForceHero("npc_dota_hero_juggernaut")
     Convars:RegisterCommand("quest_range", input, "Quest Range local controller", 0)
     CustomGameEventManager:RegisterListener("qr_shoot", shoot)
     print("QUEST_RANGE loaded")

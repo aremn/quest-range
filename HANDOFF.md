@@ -8,7 +8,7 @@
 - На другом ПК выполни `git clone -b codex/quest-range https://github.com/aremn/quest-range.git`. Из корня проекта запусти `.\Pack.ps1` в PowerShell с .NET 9 SDK. Результат — `out\Quest-Range-Windows-x64.zip`. Пересобирай после изменений Lua, JS или XML, они встроены в EXE.
 - Windows 11 x64 22H2+, Steam, Dota 2 и Workshop Tools DLC. На этом ПК Quest 2 подключался через Steam Link, активный OpenXR — SteamVR. Установка описана в [agent.md](agent.md), управление в [START.txt](START.txt).
 
-## Повторить запуск без Enter
+## Запуск по шагам
 
 Распакуй ZIP вне Steam. При закрытой Доте и запущенном Steam выполни из папки EXE по одной команде. Продолжай после успешного завершения каждого шага.
 
@@ -16,12 +16,12 @@
 & '.\Quest Range.exe' --check
 & '.\Quest Range.exe' --install
 & '.\Quest Range.exe' --start
-# Дождись выбора героя в Доте. Закрой VConsole2, если он занимает подключение.
+# Дождись карты: Juggernaut выйдет сам. Закрой VConsole2, если он занимает подключение.
 & '.\Quest Range.exe' --probe
 & '.\Quest Range.exe'
 ```
 
-Выбери Juggernaut для меча или Drow Ranger / Windranger для лука. Верни фокус окну Доты и не сворачивай его: перекрытое или свёрнутое окно Дота не рисует, картинка в шлеме замрёт. B переключает вид. При запуске EXE с нуля без флагов после выбора героя нужен Enter.
+Достаточно одной команды `& '.\Quest Range.exe'`: клиент поставит аддон, запустит Доту, в шлеме покажет LOADING DOTA / WAITING FOR HERO, дождётся Juggernaut (его форсит Lua, `SetCustomGameForceHero`) и выведет окно Доты вперёд. Enter и Alt+Tab не нужны. Не сворачивай окно Доты: перекрытое или свёрнутое окно Дота не рисует, картинка в шлеме замрёт. B переключает вид. Лучник сейчас не выбирается.
 
 ## Где менять
 

@@ -60,6 +60,34 @@ sealed class Workshop : IDisposable
         return state;
     }
 
+    // Dota opens the console port before the map loads the addon, and the hero spawns later still.
+    public static Workshop Join(Action<string> status)
+    {
+        var timer = Stopwatch.StartNew();
+        while (true)
+        {
+            if (Process.GetProcessesByName("dota2").Length == 0) throw new IOException("Dota 2 закрыта.");
+            if (timer.Elapsed > TimeSpan.FromMinutes(10)) throw new IOException("За 10 минут Дота не загрузила героя.");
+            Workshop? link = null;
+            try
+            {
+                link = new Workshop();
+                while (link.ConnectAddon().Hero == 0)
+                {
+                    status("WAITING FOR HERO");
+                    Thread.Sleep(250);
+                }
+                return link;
+            }
+            catch (Exception e) when (e is SocketException or IOException)
+            {
+                link?.Dispose();
+                status("LOADING DOTA");
+                Thread.Sleep(1000);
+            }
+        }
+    }
+
     public State ConnectAddon()
     {
         while (true)

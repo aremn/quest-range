@@ -1,4 +1,4 @@
-local tools, cmd, shoot, event, time, hits, printed = false, nil, nil, nil, 1, 0, nil
+local tools, cmd, shoot, event, time, hits, printed, forced = false, nil, nil, nil, 1, 0, nil, nil
 local function noop() end
 local function yes() return true end
 local function no() return false end
@@ -24,7 +24,8 @@ function print(line) printed = line end
 
 GameRules = { SetCustomGameSetupTimeout=noop, SetHeroSelectionTime=noop, SetPreGameTime=noop,
     SetStrategyTime=noop, SetShowcaseTime=noop,
-    GetGameTime=function() return time end, IsGamePaused=function() return false end }
+    GetGameTime=function() return time end, IsGamePaused=function() return false end,
+    GetGameModeEntity=function() return { SetCustomGameForceHero=function(_, name) forced = name end } end }
 Convars = { RegisterCommand=function(_, name, fn) assert(name == "quest_range"); cmd = fn end }
 CustomGameEventManager = {
     RegisterListener=function(_, name, fn) assert(name == "qr_shoot"); shoot = fn end,
@@ -77,6 +78,7 @@ Activate()
 assert(not cmd and not shoot)
 tools=true
 Activate()
+assert(forced == "npc_dota_hero_juggernaut", "hero picked without the mouse")
 cmd(nil,"click","0.15","0.85")
 assert(event[1] == "qr_point" and event[2].shot == 0)
 id=1
@@ -196,4 +198,4 @@ assert(hits == 7)
 time=40.4
 across(11, -30)
 assert(hits == 7)
-io.write("PASS Tools gate, hero gate, hidden hero, ping, aim, range, owner, cooldown, rapid, head look, move, blade cover, reach, one strike per swing, view exit\n")
+io.write("PASS Tools gate, forced hero, hero gate, hidden hero, ping, aim, range, owner, cooldown, rapid, head look, move, blade cover, reach, one strike per swing, view exit\n")

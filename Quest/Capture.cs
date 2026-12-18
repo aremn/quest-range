@@ -49,6 +49,27 @@ sealed class Capture : IDisposable
     [DllImport("user32.dll")] static extern bool ClientToScreen(nint wnd, ref Point point);
     [DllImport("user32.dll")] static extern nint SetThreadDpiAwarenessContext(nint context);
     [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(nint hwnd, int attr, out Rect rect, int size);
+    [DllImport("user32.dll")] static extern nint GetForegroundWindow();
+    [DllImport("user32.dll")] static extern bool SetForegroundWindow(nint hwnd);
+    [DllImport("user32.dll")] static extern bool AttachThreadInput(uint from, uint to, bool attach);
+    [DllImport("user32.dll")] static extern bool IsIconic(nint hwnd);
+    [DllImport("user32.dll")] static extern bool ShowWindow(nint hwnd, int command);
+    [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
+
+    // Dota stops drawing while its window is covered or minimized and slows down without focus.
+    // Bring it to the front, so the player never leaves the headset for Alt+Tab.
+    public void Focus()
+    {
+        if (IsIconic(window)) ShowWindow(window, 9);
+        var front = GetForegroundWindow();
+        if (front == window) return;
+        uint self = GetCurrentThreadId(), owner = GetWindowThreadProcessId(front, out _);
+        AttachThreadInput(self, owner, true);
+        SetForegroundWindow(window);
+        AttachThreadInput(self, owner, false);
+    }
+
+    public bool Focused => GetForegroundWindow() == window;
 
     public static nint GameWindow()
     {
@@ -113,8 +134,11 @@ sealed class Capture : IDisposable
     public bool Ready { get; private set; }
     public int Posed { get; private set; }
 
+    readonly nint window;
+
     public Capture(nint window)
     {
+        this.window = window;
         var factory = GraphicsCaptureItem.As<IGraphicsCaptureItemInterop>();
         var ptr = factory.CreateForWindow(window, new Guid("79C3F95B-31F7-4EC2-A464-632EF5D30760"));
         try { item = GraphicsCaptureItem.FromAbi(ptr); }

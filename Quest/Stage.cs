@@ -172,6 +172,7 @@ sealed class Stage
         if (right.IsTracked && right.IsX2JustPressed)
         {
             StopMoving();
+            capture.Focus();
             link.Send("view");
             return;
         }

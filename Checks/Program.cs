@@ -72,6 +72,29 @@ static class Checks
         if (args is ["--pose"]) TestPose();
         if (args is ["--shot", var png]) Shot(png);
         if (args is ["--view", var folder]) View(folder);
+        if (args is ["--join"]) Join();
+    }
+
+    // Startup without a headset: wait for Dota and the forced hero, then bring the game window forward.
+    static void Join()
+    {
+        string last = "";
+        var timer = Stopwatch.StartNew();
+        using var link = Workshop.Join(text =>
+        {
+            if (text != last) Console.WriteLine($"{timer.Elapsed.TotalSeconds,6:F1}s  {last = text}");
+        });
+        var state = link.Poll()!;
+        Check(state.Hero == 8 && state.Kind == Kind.Blade, $"Juggernaut on the map after {timer.Elapsed.TotalSeconds:F0}s");
+        Check(SK.Initialize(new SKSettings { appName = "Join check", mode = AppMode.Offscreen, noFlatscreenFallback = true }), "D3D11 init");
+        try
+        {
+            using var capture = new Capture(Capture.GameWindow());
+            capture.Focus();
+            Thread.Sleep(300);
+            Check(capture.Focused, "Dota window brought to the front");
+        }
+        finally { SK.Shutdown(); }
     }
 
     // Render what the headset shows, without a headset: first-person frames on their planes,

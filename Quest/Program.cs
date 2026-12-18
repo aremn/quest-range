@@ -1,5 +1,6 @@
 using StereoKit;
 using System.Diagnostics;
+using System.Runtime.ExceptionServices;
 using System.Text;
 
 namespace QuestRange;
@@ -42,11 +43,9 @@ static class Program
                     Console.WriteLine("Проверяю файлы аддона...");
                     if (Setup.Install(root)) Console.WriteLine("Аддон установлен.");
                     Setup.Start(root);
-                    Console.WriteLine("Выбери Drow Ranger, Windranger или Juggernaut в Dota 2 и дождись появления на карте.");
-                    Console.WriteLine("Затем нажми Enter в этом окне, чтобы включить VR.");
-                    Console.ReadLine();
+                    Console.WriteLine("Запускаю Dota 2 с Juggernaut. Надевай шлем: картинка появится, когда герой выйдет на карту.");
                 }
-                else Console.WriteLine("Dota 2 уже запущена. Проверяю подключение к quest_range.");
+                else Console.WriteLine("Dota 2 уже запущена. Подключаюсь к quest_range.");
             }
             else if (args is not ["--probe"]) throw new ArgumentException("Unknown argument.");
             return RunVR(args);
@@ -65,38 +64,75 @@ static class Program
 
     static int RunVR(string[] args)
     {
-        try
+        if (args is ["--probe"])
         {
-            using var link = new Workshop();
-            link.ConnectAddon();
-            nint window = Capture.GameWindow();
-            if (args is ["--probe"])
-            {
-                Console.WriteLine($"Quest Range responded, Dota window {window}.");
-                return 0;
-            }
-            var settings = new SKSettings {
-                appName = "Quest Range", mode = AppMode.XR, noFlatscreenFallback = true,
-                disableDesktopInputWindow = true, blendPreference = DisplayBlend.Opaque
-            };
-            if (!SK.Initialize(settings)) throw new IOException("OpenXR unavailable. Connect Quest Link or Steam Link first.");
             try
             {
-                using var screen = new Capture(window);
-                var stage = new Stage(screen, link);
-                while (SK.Step(() =>
-                {
-                    var state = link.Poll();
-                    screen.Update();
-                    if (screen.Ready && state != null) stage.Draw(state);
-                })) { }
+                using var probe = new Workshop();
+                probe.ConnectAddon();
+                Console.WriteLine($"Quest Range responded, Dota window {Capture.GameWindow()}.");
+                return 0;
             }
-            finally { SK.Shutdown(); }
-            return 0;
+            catch (System.Net.Sockets.SocketException e)
+            {
+                throw new IOException("Нет соединения с Workshop Tools. Закрой обычную Доту и VConsole2, затем запусти Quest Range снова.", e);
+            }
         }
-        catch (System.Net.Sockets.SocketException e)
+        var settings = new SKSettings {
+            appName = "Quest Range", mode = AppMode.XR, noFlatscreenFallback = true,
+            disableDesktopInputWindow = true, blendPreference = DisplayBlend.Opaque
+        };
+        if (!SK.Initialize(settings)) throw new IOException("OpenXR unavailable. Connect Quest Link or Steam Link first.");
+        // The headset shows progress while Dota loads, so the player can put it on right away.
+        string waiting = "LOADING DOTA";
+        var join = Task.Run(() => Workshop.Join(text => waiting = text));
+        Workshop? link = null;
+        Capture? screen = null;
+        Stage? stage = null;
+        Exception? failure = null;
+        try
         {
-            throw new IOException("Нет соединения с Workshop Tools. Закрой обычную Доту и VConsole2, затем запусти Quest Range снова.", e);
+            while (SK.Step(() =>
+            {
+                try
+                {
+                    if (stage == null)
+                    {
+                        if (!join.IsCompleted)
+                        {
+                            Say(waiting);
+                            return;
+                        }
+                        link = join.GetAwaiter().GetResult();
+                        screen = new Capture(Capture.GameWindow());
+                        stage = new Stage(screen, link);
+                        screen.Focus();
+                        Console.WriteLine("VR включён.");
+                    }
+                    var state = link!.Poll();
+                    screen!.Update();
+                    if (screen.Ready && state != null) stage.Draw(state);
+                }
+                catch (Exception e)
+                {
+                    failure = e;
+                    SK.Quit();
+                }
+            }) && failure == null) { }
         }
+        finally
+        {
+            screen?.Dispose();
+            link?.Dispose();
+            SK.Shutdown();
+        }
+        if (failure != null) ExceptionDispatchInfo.Throw(failure);
+        return 0;
+    }
+
+    static void Say(string text)
+    {
+        var head = Input.Head;
+        Text.Add(text, Matrix.TRS(head.position + head.Forward, Quat.LookAt(Vec3.Zero, -head.Forward, head.Up), 1));
     }
 }
