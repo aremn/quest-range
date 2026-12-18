@@ -8,7 +8,8 @@ namespace QuestRange;
 
 enum Kind { None, Bow, Blade }
 
-record State(bool Eye, int Rapid, int Cooldown, Kind Kind, int Hero, Attack Attack);
+// Yaw is the Dota camera yaw: the hero's facing when first person starts.
+record State(bool Eye, int Rapid, int Cooldown, Kind Kind, int Hero, Attack Attack, int Yaw);
 
 // The last Lua sample is authoritative. Between packets only advance the visual clock.
 readonly record struct Attack(int WaitMs, int PeriodMs, string Lock, string Result, long ReceivedAt)
@@ -107,19 +108,20 @@ sealed class Workshop : IDisposable
         }
     }
 
-    // QUEST_RANGE nonce eye rapid_s cooldown_s kind hero wait_ms period_ms lock result
+    // QUEST_RANGE nonce eye rapid_s cooldown_s kind hero wait_ms period_ms lock result yaw
     internal static State? Parse(string line, int nonce)
     {
         if (line.Split(' ') is not ["QUEST_RANGE", var n, var eye, var r, var c, var k, var h,
-            var w, var p, var block, var result]
+            var w, var p, var block, var result, var y]
             || n != nonce.ToString(System.Globalization.CultureInfo.InvariantCulture) || eye is not ("0" or "1")
             || !int.TryParse(r, out var rapid) || !int.TryParse(c, out var cooldown)
             || !int.TryParse(k, out var kind) || kind is < 0 or > 2 || !int.TryParse(h, out var hero)
             || !int.TryParse(w, out int wait) || !int.TryParse(p, out int period) || wait < 0 || period < wait
             || block is not ("Free" or "Paused" or "Dead" or "Stunned" or "Disarmed" or "Channeling")
-            || result is not ("Idle" or "Attack" or "Early" or "Miss" or "Range")) return null;
+            || result is not ("Idle" or "Attack" or "Early" or "Miss" or "Range")
+            || !int.TryParse(y, out int yaw) || yaw is < 0 or >= 360) return null;
         return new State(eye == "1", rapid, cooldown, (Kind)kind, hero,
-            new Attack(wait, period, block, result, Environment.TickCount64));
+            new Attack(wait, period, block, result, Environment.TickCount64), yaw);
     }
 
     public void Dispose() => client.Dispose();

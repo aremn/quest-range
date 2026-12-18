@@ -1,8 +1,10 @@
 -- Local Workshop Tools only. No callbacks or commands in a public lobby.
 local playerID = 0
 local LEVEL = 8 -- camera pitch of the first-person view with the head held level
-local view, yaw, look, pitch, rapidUntil, readyAt, nextShot = false, 0, 0, LEVEL, 0, 0, 0
+local EYE = 140 -- first-person camera height above the hero's origin, held by Panorama
+local view, yaw, pitch, rapidUntil, readyAt, nextShot = false, 0, LEVEL, 0, 0, 0
 local session, period, feedback, feedbackUntil = nil, 0, "Idle", 0
+local swing, swingDone = -1, true
 local archers = { [6] = true, [21] = true }
 local atan2 = math.atan2 or math.atan
 
@@ -18,9 +20,15 @@ local function send(name, data)
     if player then CustomGameEventManager:Send_ServerToPlayer(player, name, data) end
 end
 
--- The first-person camera looks along yaw (body, snap turns) plus look (head).
+-- The headset owns the first-person camera direction: absolute Dota yaw and pitch.
 local function camera()
-    send("qr_view", { eye = view and 1 or 0, yaw = (yaw + look) % 360, pitch = pitch })
+    send("qr_view", { eye = view and 1 or 0, yaw = yaw, pitch = pitch })
+end
+
+-- In first person the headset draws the hands and the weapon. The hero model would only block the eye.
+local function hide(hero, hidden)
+    if not hero then return end
+    if hidden then hero:AddNoDraw() else hero:RemoveNoDraw() end
 end
 
 -- The server owns both the swing gate and the time displayed in the headset.
@@ -33,14 +41,15 @@ local function lock(hero)
     return "Free"
 end
 
+-- QUEST_RANGE nonce eye rapid_s cooldown_s kind hero wait_ms period_ms lock result yaw
 local function report(hero, now, result)
     if result then feedback, feedbackUntil = result, now + 0.35 end
     if not session then return end
-    print(string.format("QUEST_RANGE %d %d %d %d %d %d %d %d %s %s", session, view and 1 or 0,
+    print(string.format("QUEST_RANGE %d %d %d %d %d %d %d %d %s %s %d", session, view and 1 or 0,
         math.max(0, math.ceil(rapidUntil-now)), math.max(0, math.ceil(readyAt-now)),
         kind(hero), hero and hero:GetHeroID() or 0,
         math.max(0, math.ceil(math.min(period, nextShot-now)*1000)), math.ceil(period*1000),
-        lock(hero), now < feedbackUntil and feedback or "Idle"))
+        lock(hero), now < feedbackUntil and feedback or "Idle", math.floor(yaw + 0.5) % 360))
 end
 
 local function ready(hero, now)
@@ -58,80 +67,112 @@ local function attack(hero, target, now, projectile)
     report(hero, now, "Attack")
 end
 
--- A swing hits the enemy closest to the centre of the view within attack reach.
-local function strike(hero, now)
+-- Visible models are wider than their collision hulls and about this tall. The headset shows the
+-- game as a flat image seen from the eye, so a blade point strikes the model it covers: the ray
+-- from the eye through the point passes through the model's cylinder.
+local function covers(unit, eye, d)
+    local o = unit:GetAbsOrigin()
+    local r = unit:GetHullRadius() * 2 + 12
+    local top = unit:IsBuilding() and 320 or unit:IsHero() and 190 or 130
+    local dd = d.x*d.x + d.y*d.y
+    if dd < 1 then return false end
+    local wx, wy = o.x - eye.x, o.y - eye.y
+    local t = (wx*d.x + wy*d.y) / dd
+    local cx, cy = wx - t*d.x, wy - t*d.y
+    local gap = r*r - cx*cx - cy*cy
+    if gap < 0 then return false end
+    local h = math.sqrt(gap / dd)
+    if t + h <= 0 then return false end
+    local z1, z2 = eye.z + math.max(t - h, 0) * d.z, eye.z + (t + h) * d.z
+    return math.max(z1, z2) >= o.z - 24 and math.min(z1, z2) <= o.z + top
+end
+
+-- The headset sends hilt and tip from its last frame and from this one, relative to the eye.
+-- A strike counts once per swing, when the swept blade covers an enemy within attack range.
+local function blade(hero, now, id, v)
+    if id ~= swing then swing, swingDone = id, false end
+    if swingDone then return end
     local origin = hero:GetAbsOrigin()
-    local a = math.rad(yaw + look)
-    local fx, fy = -math.sin(a), math.cos(a)
-    local units = FindUnitsInRadius(hero:GetTeamNumber(), origin, nil, hero:Script_GetAttackRange() + 120,
+    local eye = origin + Vector(0, 0, EYE)
+    local reach = hero:Script_GetAttackRange() + hero:GetHullRadius()
+    -- Search past the reach, so a blade over a distant enemy says it is out of range.
+    local units = FindUnitsInRadius(hero:GetTeamNumber(), origin, nil, reach + 1200,
         DOTA_UNIT_TARGET_TEAM_ENEMY, DOTA_UNIT_TARGET_HERO + DOTA_UNIT_TARGET_BASIC + DOTA_UNIT_TARGET_BUILDING,
         DOTA_UNIT_TARGET_FLAG_FOW_VISIBLE + DOTA_UNIT_TARGET_FLAG_NO_INVIS + DOTA_UNIT_TARGET_FLAG_NOT_ATTACK_IMMUNE,
         FIND_CLOSEST, false)
-    local best, score = nil, 0.34 -- within about 70 degrees of the view direction
     for _, unit in ipairs(units) do
-        local d = unit:GetAbsOrigin() - origin
-        local length = d:Length2D()
-        local s = length < 1 and 1 or (d.x * fx + d.y * fy) / length
-        if s > score and unit:IsAlive() and not unit:IsInvulnerable() then best, score = unit, s end
+        if unit:IsAlive() and not unit:IsInvulnerable() then
+            for s = 0, 4 do
+                local k = s / 4
+                local hilt = Vector(v[1] + (v[7]-v[1])*k, v[2] + (v[8]-v[2])*k, v[3] + (v[9]-v[3])*k)
+                local tip = Vector(v[4] + (v[10]-v[4])*k, v[5] + (v[11]-v[5])*k, v[6] + (v[12]-v[6])*k)
+                for t = 0, 6 do
+                    if covers(unit, eye, hilt + (tip - hilt) * (t / 6)) then
+                        swingDone = true
+                        if (unit:GetAbsOrigin() - origin):Length2D() > reach + unit:GetHullRadius() then
+                            return report(hero, now, "Range")
+                        end
+                        if ready(hero, now) then attack(hero, unit, now, false) end
+                        return
+                    end
+                end
+            end
+        end
     end
-    if not best then return report(hero, now, "Miss") end
-    attack(hero, best, now, false)
 end
 
-local function input(_, action, a, b)
+local function input(_, action, ...)
+    local args = { ... }
     local hero = PlayerResource:GetSelectedHeroEntity(playerID)
     local now = GameRules:GetGameTime()
-    if action == "ping" and tonumber(a) then
-        session = tonumber(a)
+    local x, y = tonumber(args[1]), tonumber(args[2])
+    if action == "ping" and x then
+        session = x
+        if view then hide(hero, true) end
         return report(hero, now)
     end
     if not hero then return end
-    local x, y = tonumber(a), tonumber(b)
     if action == "view" and kind(hero) ~= 0 then
-        view, yaw, look, pitch = not view, 0, 0, LEVEL
-        if view then
-            -- Start the first-person view where the hero is facing.
-            local f = hero:GetForwardVector()
-            yaw = math.floor(math.deg(atan2(-f.x, f.y)) + 0.5) % 360
-        end
+        view, pitch = not view, LEVEL
+        -- Start the first-person view where the hero is facing. The tactical map keeps north up.
+        local f = hero:GetForwardVector()
+        yaw = view and math.floor(math.deg(atan2(-f.x, f.y)) + 0.5) % 360 or 0
+        hide(hero, view)
         camera()
         return report(hero, now, "Idle")
     end
-    if action == "look" and view and x and y and x >= -180 and x <= 180 and y >= 0 and y <= 60 then
-        look, pitch = x, y
+    if action == "look" and view and x and y and y >= 0 and y <= 60 then
+        yaw, pitch = x % 360, y
         camera()
-        return
-    end
-    if action == "fold" and view then
-        -- The client recentred on the current head direction. The camera stays put.
-        yaw, look = (yaw + look) % 360, 0
         return
     end
     if action == "miss" and view and kind(hero) == 1 then
         if ready(hero, now) then report(hero, now, "Miss") end
         return
     end
-    if action == "swing" and view and kind(hero) == 2 then
-        if ready(hero, now) then strike(hero, now) end
-        return
+    if action == "blade" and view and kind(hero) == 2 and x and #args == 13 then
+        local v = {}
+        for i = 2, 13 do
+            v[i-1] = tonumber(args[i])
+            if not v[i-1] or math.abs(v[i-1]) > 400 then return end
+        end
+        return blade(hero, now, x, v)
     end
     if not hero:IsAlive() or GameRules:IsGamePaused() then return end
     if action == "rapid" and view and now >= readyAt then
         rapidUntil, readyAt = now + 6, now + 30
         nextShot, period = now, 0
         report(hero, now, "Idle")
-    elseif action == "turn" and view and (x == 1 or x == -1) then
-        yaw = (yaw - x * 30) % 360
-        camera()
     elseif action == "move" and x and y and x*x+y*y <= 1.01 then
-        local dir = RotatePosition(Vector(0,0,0), QAngle(0, yaw + look, 0), Vector(x,y,0))
+        local dir = RotatePosition(Vector(0,0,0), QAngle(0, yaw, 0), Vector(x,y,0))
         hero:MoveToPosition(hero:GetAbsOrigin() + dir * 160)
     elseif action == "stop" then
         hero:Stop()
-    elseif x and y and x >= 0 and x <= 1 and y >= 0 and y <= 1 then
-        if (action == "shot" and view and kind(hero) == 1 and ready(hero, now)) or (action == "click" and not view) then
-            send("qr_point", { x = x, y = y, shot = view and 1 or 0 })
-        end
+    elseif action == "shot" and view and kind(hero) == 1 and x and y and y >= -60 and y <= 89 then
+        -- An absolute direction. Panorama projects it through the camera of its current frame.
+        if ready(hero, now) then send("qr_point", { yaw = x % 360, pitch = y, shot = 1 }) end
+    elseif action == "click" and not view and x and y and x >= 0 and x <= 1 and y >= 0 and y <= 1 then
+        send("qr_point", { x = x, y = y, shot = 0 })
     end
 end
 

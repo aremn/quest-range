@@ -31,13 +31,14 @@ CustomGameEventManager = {
     Send_ServerToPlayer=function(_, _, name, data) event = {name, data} end
 }
 
-local id, distance, ranged, disarmed, forward = 6, 200, true, false, Vector(1, 0, 0)
+local id, distance, ranged, disarmed, forward, hidden = 6, 200, true, false, Vector(1, 0, 0), false
 local struck, projectile, moved, reach, gestures
 local hero = {
     GetHeroID=function() return id end, IsRangedAttacker=function() return ranged end, IsAlive=yes,
     IsStunned=no, IsDisarmed=function() return disarmed end, IsChanneling=no, GetTeamNumber=function() return 2 end,
-    CanEntityBeSeenByMyTeam=yes, GetAbsOrigin=function() return Vector(0, 0, 0) end,
+    CanEntityBeSeenByMyTeam=yes, GetAbsOrigin=function() return Vector(0, 0, 0) end, GetHullRadius=function() return 24 end,
     GetForwardVector=function() return forward end, Stop=noop,
+    AddNoDraw=function() hidden = true end, RemoveNoDraw=function() hidden = false end,
     Script_GetAttackRange=function() return ranged and 600 or 150 end, GetSecondsPerAttack=function() return 1.5 end,
     FaceTowards=noop, StartGesture=function(_, act) gestures = act end,
     MoveToPosition=function(_, p) moved = p end,
@@ -51,15 +52,24 @@ function EntIndexToHScript(i)
     return archerTarget
 end
 local function unit(x, y, invulnerable)
-    return { IsAlive=yes, IsInvulnerable=function() return invulnerable end,
-        GetAbsOrigin=function() return Vector(x, y, 0) end }
+    return { IsAlive=yes, IsInvulnerable=function() return invulnerable end, IsBuilding=no, IsHero=no,
+        GetHullRadius=function() return 16 end, GetAbsOrigin=function() return Vector(x, y, 0) end }
 end
-local ahead, behind = unit(0, 120), unit(-100, -50)
-local enemies = { ahead, behind }
+local ahead, far = unit(0, 120), unit(0, 600)
+local enemies = { ahead }
 function FindUnitsInRadius(team, origin, _, radius)
     assert(team == 2 and origin.x == 0)
     reach = radius
     return enemies
+end
+-- Blade points relative to the eye, 140 units above the hero: hilt and tip of the last frame, then this one.
+local function blade(swing, ...)
+    local args = { ... }
+    for i, v in ipairs(args) do args[i] = tostring(v) end
+    cmd(nil, "blade", tostring(swing), unpack(args))
+end
+local function across(swing, tipZ)
+    blade(swing, 40, 30, -40, 90, 100, tipZ, -40, 30, -40, -90, 100, tipZ)
 end
 
 dofile("game/dota_addons/quest_range/scripts/vscripts/addon_game_mode.lua")
@@ -71,32 +81,36 @@ cmd(nil,"click","0.15","0.85")
 assert(event[1] == "qr_point" and event[2].shot == 0)
 id=1
 cmd(nil,"view")
-assert(event[1] == "qr_point")
+assert(event[1] == "qr_point" and not hidden)
 cmd(nil,"ping","5")
-assert(printed == "QUEST_RANGE 5 0 0 0 0 1 0 0 Free Idle", printed)
+assert(printed == "QUEST_RANGE 5 0 0 0 0 1 0 0 Free Idle 0", printed)
 id=21
 cmd(nil,"view")
--- Facing east: the first-person view starts at yaw 270.
-assert(event[1] == "qr_view" and event[2].eye == 1 and event[2].yaw == 270 and event[2].pitch == 8)
+-- Facing east: the first-person view starts at yaw 270, with the hero model hidden from the eye.
+assert(event[1] == "qr_view" and event[2].eye == 1 and event[2].yaw == 270 and event[2].pitch == 8 and hidden)
+hidden = false
 cmd(nil,"ping","6")
-assert(printed == "QUEST_RANGE 6 1 0 0 1 21 0 0 Free Idle", printed)
+assert(printed == "QUEST_RANGE 6 1 0 0 1 21 0 0 Free Idle 270", printed)
+assert(hidden, "ping hides the hero again")
+cmd(nil,"click","0.15","0.85")
+assert(event[1] == "qr_view")
 cmd(nil,"miss")
-assert(printed:match("Free Miss$"), printed)
-cmd(nil,"shot","0.3","0.2")
-assert(event[2].shot == 1)
+assert(printed:match("Free Miss 270$"), printed)
+cmd(nil,"shot","30.5","12")
+assert(event[1] == "qr_point" and event[2].shot == 1 and event[2].yaw == 30.5 and event[2].pitch == 12)
 local shot = { PlayerID=0, target=99 }
 shoot(nil, { PlayerID=1, target=99 })
 distance=700
 shoot(nil, shot)
-assert(printed:match("Free Range$"), printed)
+assert(printed:match("Free Range 270$"), printed)
 shoot(nil,{PlayerID=0,target=-1})
-assert(printed:match("Free Miss$"), printed)
+assert(printed:match("Free Miss 270$"), printed)
 assert(hits == 0)
 distance=200
 shoot(nil, shot)
-assert(printed:match("1500 1500 Free Attack$"), printed)
+assert(printed:match("1500 1500 Free Attack 270$"), printed)
 shoot(nil, shot)
-assert(printed:match("1500 1500 Free Early$"), printed)
+assert(printed:match("1500 1500 Free Early 270$"), printed)
 assert(hits == 1 and projectile == true)
 cmd(nil, "rapid")
 shoot(nil, shot)
@@ -109,73 +123,77 @@ shoot(nil, shot)
 time=8.3
 shoot(nil, shot)
 assert(hits == 4)
-cmd(nil, "swing")
-assert(hits == 4)
+across(1, -30)
+assert(hits == 4, "archers have no blade")
 
--- Head look turns the camera and the walking direction.
+-- The headset sends absolute camera angles; they also turn the walking direction.
 cmd(nil, "look", "30", "20")
-assert(event[2].yaw == 300 and event[2].pitch == 20)
-cmd(nil, "look", "200", "20")
+assert(event[1] == "qr_view" and event[2].yaw == 30 and event[2].pitch == 20)
+cmd(nil, "look", "390", "8")
+assert(event[2].yaw == 30 and event[2].pitch == 8)
 cmd(nil, "look", "10", "70")
-assert(event[2].yaw == 300)
+cmd(nil, "look", "10", "-5")
+assert(event[2].yaw == 30 and event[2].pitch == 8, "pitch out of the camera's range ignored")
 cmd(nil, "move", "0", "1")
-assert(near(moved.x, 160 * math.sin(math.rad(60))) and near(moved.y, 80), moved.x .. " " .. moved.y)
-cmd(nil, "fold")
-cmd(nil, "look", "0", "8")
-assert(event[2].yaw == 300 and event[2].pitch == 8)
-cmd(nil, "turn", "1")
-assert(event[2].yaw == 270)
+assert(near(moved.x, -80) and near(moved.y, 160 * math.cos(math.rad(30))), moved.x .. " " .. moved.y)
+cmd(nil,"ping","8")
+assert(printed:match(" 30$"), printed)
 cmd(nil,"view")
-assert(event[2].eye == 0 and event[2].yaw == 0)
+assert(event[2].eye == 0 and event[2].yaw == 0 and not hidden)
 time=11
 shoot(nil,shot)
 assert(hits == 4)
-cmd(nil, "look", "30", "20")
-assert(event[2].eye == 0)
+cmd(nil, "look", "60", "20")
+assert(event[2].eye == 0 and event[2].yaw == 0)
 
--- Melee heroes strike the enemy in front with a swing.
+-- Melee heroes strike what the swept blade covers from the eye.
 id, ranged, forward, time = 8, false, Vector(0, 1, 0), 20
-cmd(nil, "swing")
-assert(hits == 4)
+across(2, -30)
+assert(hits == 4, "no blade outside first person")
 cmd(nil, "view")
-assert(event[2].eye == 1 and event[2].yaw == 0)
+assert(event[2].eye == 1 and event[2].yaw == 0 and hidden)
 cmd(nil,"ping","7")
-assert(printed == "QUEST_RANGE 7 1 0 11 2 8 0 1500 Free Idle", printed)
+assert(printed == "QUEST_RANGE 7 1 0 11 2 8 0 1500 Free Idle 0", printed)
 shoot(nil, shot)
 assert(hits == 4)
-cmd(nil, "swing")
-assert(hits == 5 and struck == ahead and projectile == false and gestures == ACT_DOTA_ATTACK and reach == 270)
-assert(printed:match("1500 1500 Free Attack$"), printed)
+cmd(nil, "blade", "3", "1", "2", "3")
+blade(3, 40, 30, -40, 90, 100, -30, -40, 30, -40, -90, 100, 500)
+assert(hits == 4, "malformed blade ignored")
+across(3, -30)
+assert(hits == 5 and struck == ahead and projectile == false and gestures == ACT_DOTA_ATTACK and reach == 150 + 24 + 1200)
+assert(printed:match("1500 1500 Free Attack 0$"), printed)
+time=20.2
+across(3, -30)
+assert(hits == 5 and printed:match("Attack 0$"), "one strike per swing")
 time=20.5
-cmd(nil, "swing")
-assert(printed:match("1000 1500 Free Early$"), printed)
+across(4, -30)
+assert(printed:match("1000 1500 Free Early 0$"), printed)
+across(4, -30)
 assert(hits == 5)
 time=22
-cmd(nil, "look", "180", "8")
-cmd(nil, "swing")
-assert(hits == 6 and struck == behind)
-time=24
-cmd(nil, "look", "-90", "8")
-cmd(nil, "swing")
-assert(hits == 6)
-cmd(nil, "look", "0", "8")
-enemies = { unit(0, 120, true) }
-cmd(nil, "swing")
-assert(printed:match("Free Miss$"), printed)
-assert(hits == 6)
+-- Blade held high: its points cover the sky above the creep.
+blade(5, 40, 30, 30, 90, 100, 60, -40, 30, 30, -90, 100, 60)
+assert(hits == 5)
+-- Sweeping over a creep far down the lane: seen, but out of reach.
+enemies = { far }
+across(6, -15)
+assert(hits == 5 and printed:match("Free Range 0$"), printed)
+enemies = { unit(0, 120, true), far }
+across(7, -30)
+assert(hits == 5, "invulnerable skipped")
 enemies = { ahead }
 disarmed = true
-cmd(nil, "swing")
-assert(printed:match("Disarmed Idle$"), printed)
-assert(hits == 6)
+across(8, -30)
+assert(printed:match("Disarmed Idle 0$"), printed)
+assert(hits == 5)
 disarmed, time = false, 40
 cmd(nil, "rapid")
-cmd(nil, "swing")
-assert(printed:match("250 250 Free Attack$"), printed)
+across(9, -30)
+assert(printed:match("250 250 Free Attack 0$"), printed)
 time=40.3
-cmd(nil, "swing")
-assert(hits == 8)
+across(10, -30)
+assert(hits == 7)
 time=40.4
-cmd(nil, "swing")
-assert(hits == 8)
-io.write("PASS Tools gate, hero gate, ping, aim, range, owner, cooldown, rapid, head look, fold, turn, move, melee swing, view exit\n")
+across(11, -30)
+assert(hits == 7)
+io.write("PASS Tools gate, hero gate, hidden hero, ping, aim, range, owner, cooldown, rapid, head look, move, blade cover, reach, one strike per swing, view exit\n")

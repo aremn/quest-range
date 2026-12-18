@@ -2,79 +2,81 @@
     "use strict";
     function hero() { return Players.GetPlayerHeroEntityIndex(Players.GetLocalPlayer()); }
 
-    let eye = false;
-    let loop = 0;
-    // Target angles from the headset and the smoothed angles of the camera.
-    let yaw = 0, pitch = 8, viewYaw = 0, viewPitch = 8;
-    function turn(from, to) { return ((to - from) % 360 + 540) % 360 - 180; }
+    // First-person eye above the hero origin and the distance to the camera's look-at point, in Dota units.
+    // The headset uses the same eye height to place the hands in the scene.
+    const EYE = 140, REACH = 40;
+    let eye = false, loop = 0, yaw = 0, pitch = 8, offset = 0, seq = 0, focal = 0, applied = null;
+    function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
 
-    // Visible only in the captured game window. Both ends use viewport fractions.
-    const tag = $.GetContextPanel().FindChildTraverse("StereoTag");
-    const cells = [];
-    for (let i = 0; i < 18; ++i) {
+    // Each frame carries the camera it was rendered with: two header cells, 13 cells of three bits
+    // (one per colour channel) and a checksum cell. Visible only in the captured game window.
+    const tag = $.GetContextPanel().FindChildTraverse("PoseTag");
+    const COUNT = 16, cells = [];
+    const COLORS = ["#000000", "#0000ff", "#00ff00", "#00ffff", "#ff0000", "#ff00ff", "#ffff00", "#ffffff"];
+    for (let i = 0; i < COUNT; ++i) {
         const cell = $.CreatePanel("Panel", tag, "");
-        cell.style.width = "5.556%";
+        cell.style.width = (100 / COUNT) + "%";
         cell.style.height = "100%";
-        cell.style.position = (i * 100 / 18) + "% 0px 0px";
+        cell.style.position = (i * 100 / COUNT) + "% 0px 0px";
         cells.push(cell);
     }
-    function stamp(right, value) {
-        cells[0].style.backgroundColor = right ? "#ff00ff" : "#00ffff";
-        for (let i = 0; i < 16; ++i)
-            cells[i + 1].style.backgroundColor = value & (1 << i) ? "#ffff00" : "#0000ff";
-        cells[17].style.backgroundColor = "#00ff00";
+    function stamp(pose) {
+        const bits = [];
+        function put(value, count) { for (let i = 0; i < count; ++i) bits.push((value >> i) & 1); }
+        put(pose.seq, 8);
+        put(Math.round(pose.yaw / 360 * 4096) & 4095, 12);
+        put(clamp(Math.round((pose.pitch + 40) * 4), 0, 511), 9);
+        put(clamp(Math.round(pose.focal * 1024), 0, 1023), 10);
+        const digits = [5, 2];
+        let sum = 0;
+        for (let i = 0; i < 39; i += 3) {
+            const d = bits[i] | (bits[i + 1] << 1) | (bits[i + 2] << 2);
+            sum += d;
+            digits.push(d);
+        }
+        digits.push(sum & 7);
+        for (let i = 0; i < COUNT; ++i) cells[i].style.backgroundColor = COLORS[digits[i]];
         tag.visible = true;
     }
 
-    let seq = 0, pair = null;
-    function follow(id) {
+    function forward(yawDeg, pitchDeg) {
+        const a = yawDeg * Math.PI / 180, t = pitchDeg * Math.PI / 180;
+        return [-Math.sin(a) * Math.cos(t), Math.cos(a) * Math.cos(t), -Math.sin(t)];
+    }
+
+    // Projection scale: screen widths per unit of lateral offset at unit depth.
+    function measure(c, pose) {
+        const f = forward(pose.yaw, pose.pitch), a = pose.yaw * Math.PI / 180;
+        const right = [Math.cos(a), Math.sin(a)];
+        function x(side) {
+            return Game.WorldToScreenX(c[0] + 100 * f[0] + side * right[0], c[1] + 100 * f[1] + side * right[1], c[2] + 100 * f[2]);
+        }
+        const value = 2.5 * (x(20) - x(-20)) / Game.GetScreenWidth();
+        return value > 0.05 && value < 0.95 ? value : 0;
+    }
+
+    // Every frame: stamp the pose the engine renders with now (set on the previous frame),
+    // then aim the camera at the eye of the hidden hero for the next frame.
+    function tick(id) {
         if (!eye || id !== loop) return;
-        tag.visible = false;
-        // Freeze the entire pose for two exposures, including terrain compensation.
-        if (!pair) {
-            const p = Entities.GetAbsOrigin(hero());
-            if (!p) { $.Schedule(1 / 72, function () { follow(id); }); return; }
-            // Measure projection before the camera setters reset terrain height.
-            const prev = GameUI.GetCameraPosition();
-            const v = viewYaw * Math.PI / 180, tilt = viewPitch * Math.PI / 180;
-            function screenX(side) {
-                return Game.WorldToScreenX(prev[0] - 100 * Math.cos(tilt) * Math.sin(v) + side * Math.cos(v),
-                    prev[1] + 100 * Math.cos(tilt) * Math.cos(v) + side * Math.sin(v), prev[2] - 100 * Math.sin(tilt));
-            }
-            const focal = Math.round(320 * (screenX(20) - screenX(-20)) / Game.GetScreenWidth());
-            const changed = Math.abs(turn(viewYaw, yaw)) > 0.05 || Math.abs(pitch - viewPitch) > 0.05;
-            viewYaw = (viewYaw + turn(viewYaw, yaw) * 0.6 + 360) % 360;
-            viewPitch += (pitch - viewPitch) * 0.6;
-            GameUI.SetCameraYaw(viewYaw);
-            GameUI.SetCameraPitchMin(viewPitch);
-            GameUI.SetCameraPitchMax(viewPitch);
-            const a = viewYaw * Math.PI / 180, t = viewPitch * Math.PI / 180;
-            const dx = Math.cos(a), dy = Math.sin(a);
-            const ahead = 110 * Math.cos(t) + 46;
-            const error = p[2] + 120 - prev[2];
-            const offset = GameUI.GetCameraLookAtPositionHeightOffset();
-            GameUI.SetCameraLookAtPositionHeightOffset(Math.max(-256, Math.min(256, offset + error * 0.35)));
-            pair = { dx: dx, dy: dy, x: p[0] - dy * ahead, y: p[1] + dx * ahead, right: false };
-            seq = (seq + 1) & 255;
-            pair.value = focal > 0 && focal < 256 ? seq | (focal << 8) : 0;
-            // Source calculates the camera origin using the previous frame's angles.
-            if (changed) { $.Schedule(0, function () { follow(id); }); return; }
-        }
-        $.Schedule(1 / 72, function () { follow(id); });
-        const q = pair;
-        const shift = q.right ? 1.8 : -1.8;
-        GameUI.SetCameraPositionFromLateralLookAtPosition(q.x + shift * q.dx, q.y + shift * q.dy);
+        $.Schedule(0, function () { tick(id); });
+        const p = Entities.GetAbsOrigin(hero());
+        if (!p) { tag.visible = false; applied = null; return; }
         const c = GameUI.GetCameraPosition();
-        if (!q.right) {
-            q.left = c;
-            if (q.value) stamp(false, q.value);
-            q.right = true;
-        } else {
-            if (q.value && Math.abs(c[0] - q.left[0] - 3.6 * q.dx) < 0.3 &&
-                Math.abs(c[1] - q.left[1] - 3.6 * q.dy) < 0.3 &&
-                Math.abs(c[2] - q.left[2]) < 0.3) stamp(true, q.value);
-            pair = null;
+        if (applied) {
+            const value = measure(c, applied);
+            if (value) focal = focal ? focal + (value - focal) * 0.1 : value;
+            if (focal) stamp({ seq: applied.seq, yaw: applied.yaw, pitch: applied.pitch, focal: focal });
         }
+        const f = forward(yaw, pitch);
+        GameUI.SetCameraYaw(yaw);
+        GameUI.SetCameraPitchMin(pitch);
+        GameUI.SetCameraPitchMax(pitch);
+        GameUI.SetCameraPositionFromLateralLookAtPosition(p[0] + f[0] * REACH, p[1] + f[1] * REACH);
+        offset = clamp(offset + (p[2] + EYE - c[2]), -512, 512);
+        GameUI.SetCameraLookAtPositionHeightOffset(offset);
+        applied = { seq: seq, yaw: yaw, pitch: pitch };
+        seq = (seq + 1) & 255;
     }
 
     GameEvents.Subscribe("qr_view", function (e) {
@@ -86,29 +88,36 @@
         const ui = DotaDefaultUIElement_t;
         [ui.DOTA_DEFAULT_UI_ACTION_PANEL, ui.DOTA_DEFAULT_UI_ACTION_MINIMAP, ui.DOTA_DEFAULT_UI_INVENTORY_PANEL,
             ui.DOTA_DEFAULT_UI_TOP_BAR, ui.DOTA_DEFAULT_UI_QUICK_STATS, ui.DOTA_DEFAULT_UI_INVENTORY_QUICKBUY,
-            ui.DOTA_DEFAULT_UI_INVENTORY_GOLD].forEach(function (part) {
+            ui.DOTA_DEFAULT_UI_INVENTORY_GOLD, ui.DOTA_DEFAULT_UI_INVENTORY_SHOP, ui.DOTA_DEFAULT_UI_INVENTORY_COURIER,
+            ui.DOTA_DEFAULT_UI_TOP_MENU_BUTTONS].forEach(function (part) {
             GameUI.SetDefaultUIEnabled(part, !eye);
         });
-        viewYaw = yaw;
-        viewPitch = pitch;
         GameUI.SetCameraYaw(yaw);
         GameUI.SetCameraTarget(-1);
         GameUI.SetCameraPitchMin(eye ? pitch : 60);
         GameUI.SetCameraPitchMax(eye ? pitch : 60);
-        GameUI.SetCameraDistance(eye ? 110 : 1200);
+        GameUI.SetCameraDistance(eye ? REACH : 1200);
         GameUI.SetCameraTerrainAdjustmentEnabled(!eye);
         GameUI.SetCameraLookAtPositionHeightOffset(0);
-        pair = null;
+        offset = 0;
+        applied = null;
         tag.visible = false;
-        if (eye) follow(++loop);
+        if (eye) tick(++loop);
         else GameUI.MoveCameraToEntity(hero());
     });
 
     GameEvents.Subscribe("qr_point", function (e) {
-        const pos = [e.x * Game.GetScreenWidth(), e.y * Game.GetScreenHeight()];
-        const hit = GameUI.FindScreenEntities(pos).find(function (item) {
+        let pos;
+        if (e.shot === 1) {
+            // Project the aim direction through the current camera.
+            const c = GameUI.GetCameraPosition(), f = forward(e.yaw, e.pitch);
+            const w = [c[0] + f[0] * 1000, c[1] + f[1] * 1000, c[2] + f[2] * 1000];
+            pos = [Game.WorldToScreenX(w[0], w[1], w[2]), Game.WorldToScreenY(w[0], w[1], w[2])];
+        } else pos = [e.x * Game.GetScreenWidth(), e.y * Game.GetScreenHeight()];
+        const onScreen = pos[0] >= 0 && pos[1] >= 0 && pos[0] < Game.GetScreenWidth() && pos[1] < Game.GetScreenHeight();
+        const hit = onScreen ? GameUI.FindScreenEntities(pos).find(function (item) {
             return item.accurateCollision && Entities.IsEnemy(item.entityIndex) && Entities.IsAlive(item.entityIndex);
-        });
+        }) : null;
         if (e.shot === 1) {
             GameEvents.SendCustomGameEventToServer("qr_shoot", { target: hit ? hit.entityIndex : -1 });
             return;

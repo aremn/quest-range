@@ -3,6 +3,6 @@
         <include src="file://{resources}/scripts/custom_game/quest_range.js" />
     </scripts>
     <Panel hittest="false" hittestchildren="false" style="width:100%; height:100%;">
-        <Panel id="StereoTag" visible="false" style="width:18%; height:1%;" />
+        <Panel id="PoseTag" visible="false" style="width:16%; height:1%;" />
     </Panel>
 </root>

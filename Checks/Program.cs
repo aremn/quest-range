@@ -1,7 +1,9 @@
 using System;
 using System.Buffers.Binary;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Text;
 using System.Threading;
 using System.Windows.Forms;
@@ -45,13 +47,15 @@ static class Checks
         var frame = Workshop.Frame("view", 0xd4);
         Check(Encoding.ASCII.GetString(frame, 0, 4) == "CMND" && BinaryPrimitives.ReadInt32BigEndian(frame.AsSpan(6)) == frame.Length
               && frame[5] == 0xd4 && Encoding.ASCII.GetString(frame,12,frame.Length-12) == "quest_range view\0", "VConsole packet");
-        Check(Workshop.Parse("QUEST_RANGE 77 1 0 12 2 8 250 250 Free Attack", 77)
-              is { Eye: true, Cooldown: 12, Kind: Kind.Blade, Hero: 8, Attack.WaitMs: 250 }
-              && Workshop.Parse("QUEST_RANGE 77 0 3 0 1 6 0 0 Free Idle", 77) is { Eye: false, Rapid: 3, Kind: Kind.Bow, Hero: 6 }, "ping reply");
-        Check(Workshop.Parse("QUEST_RANGE 76 1 0 12 2 8 0 0 Free Idle", 77) == null && Workshop.Parse("QUEST_RANGE 77 1 0 12", 77) == null
-              && Workshop.Parse("QUEST_RANGE 77 2 0 0 0 0 0 0 Free Idle", 77) == null
-              && Workshop.Parse("QUEST_RANGE 77 1 0 0 3 8 0 0 Free Idle", 77) == null
-              && Workshop.Parse("QUEST_RANGE 77 1 0 0 2 8 100 0 Free Attack", 77) == null,
+        Check(Workshop.Parse("QUEST_RANGE 77 1 0 12 2 8 250 250 Free Attack 270", 77)
+              is { Eye: true, Cooldown: 12, Kind: Kind.Blade, Hero: 8, Attack.WaitMs: 250, Yaw: 270 }
+              && Workshop.Parse("QUEST_RANGE 77 0 3 0 1 6 0 0 Free Idle 0", 77) is { Eye: false, Rapid: 3, Kind: Kind.Bow, Hero: 6 }, "ping reply");
+        Check(Workshop.Parse("QUEST_RANGE 76 1 0 12 2 8 0 0 Free Idle 0", 77) == null && Workshop.Parse("QUEST_RANGE 77 1 0 12", 77) == null
+              && Workshop.Parse("QUEST_RANGE 77 2 0 0 0 0 0 0 Free Idle 0", 77) == null
+              && Workshop.Parse("QUEST_RANGE 77 1 0 0 3 8 0 0 Free Idle 0", 77) == null
+              && Workshop.Parse("QUEST_RANGE 77 1 0 0 2 8 100 0 Free Attack 0", 77) == null
+              && Workshop.Parse("QUEST_RANGE 77 1 0 0 2 8 0 0 Free Idle", 77) == null
+              && Workshop.Parse("QUEST_RANGE 77 1 0 0 2 8 0 0 Free Idle 360", 77) == null,
               "stale or malformed reply ignored");
         var attack = new Attack(1250, 1500, "Free", "Early", 1000);
         Check(attack.Label(1100) == "EARLY   1.15s" && attack.Remaining(2249) == 1
@@ -61,11 +65,64 @@ static class Checks
             && (attack with { Result = "Miss" }).Label(3000) == "NO TARGET", "pause and rejected attacks");
         Check(Stage.Stick(new Controller { stick = new Vec2(.8f, .5f) }) is { x: -.8f, y: .5f }, "stick X mirrored, Y kept");
         TestLook();
-        TestSwing();
-        TestPairs();
-        if (args is ["--stereo"]) TestStereo();
+        TestBlade();
+        TestStamp();
         if (args is ["--capture"]) TestCapture();
         if (args is ["--game"]) TestGame();
+        if (args is ["--pose"]) TestPose();
+        if (args is ["--shot", var png]) Shot(png);
+        if (args is ["--view", var folder]) View(folder);
+    }
+
+    // Render what the headset shows, without a headset: first-person frames on their planes,
+    // a sword in a synthetic right hand. Then turn the game camera 30 degrees left and look there.
+    static void View(string folder)
+    {
+        using var link = new Workshop();
+        var state = link.ConnectAddon();
+        Check(SK.Initialize(new SKSettings { appName = "View check", mode = AppMode.Offscreen, noFlatscreenFallback = true }), "D3D11 init");
+        bool entered = !state.Eye;
+        try
+        {
+            using var capture = new Capture(Capture.GameWindow());
+            var stage = new Stage(capture, link);
+            if (entered) link.Send("view");
+            var head = Input.Head;
+            var grip = new Pose(head.position + new Vec3(.22f, -.3f, -.3f), Quat.LookDir(new Vec3(-.25f, .55f, -1)));
+            void Run(double seconds, Action? extra = null)
+            {
+                var timer = Stopwatch.StartNew();
+                while (timer.Elapsed.TotalSeconds < seconds)
+                {
+                    SK.Step(() =>
+                    {
+                        var current = link.Poll()!;
+                        capture.Update();
+                        if (!capture.Ready) return;
+                        stage.Draw(current);
+                        if (current.Eye) stage.DrawSword(grip, current.Attack);
+                        extra?.Invoke();
+                    });
+                    Thread.Sleep(5);
+                }
+            }
+            Run(2);
+            Check(capture.Posed > 0, "first-person frames on screen");
+            var ahead = head.position + head.Forward;
+            Run(.1, () => Renderer.Screenshot(Path.Combine(folder, "view-ahead.png"), head.position, ahead, 1280, 960, 100));
+            var left = head.position + Quat.FromAngles(0, 30, 0) * head.Forward;
+            float body = link.Poll()!.Yaw;
+            link.Send(FormattableString.Invariant($"look {(body + 30) % 360:F1} 8.0"));
+            Run(1, null);
+            Run(.1, () => Renderer.Screenshot(Path.Combine(folder, "view-left30.png"), head.position, left, 1280, 960, 100));
+            Run(.2);
+            Console.WriteLine($"Saved views in {folder}, newest pose {capture.Frames().First().Pose}, body yaw {body}");
+        }
+        finally
+        {
+            if (entered && link.Poll()?.Eye == true) link.Send("view");
+            SK.Shutdown();
+        }
     }
 
     static bool Near(float a, float b, float eps = .01f) => Math.Abs(a - b) < eps;
@@ -88,24 +145,82 @@ static class Checks
         Check(Near(level.Center, new Vec3(0, 1.48f, -1.8f)) && Near(level.Right, Vec3.Right) && Near(level.Up, Vec3.Up)
               && Near(level.Height, Look.Width / 2), "level screen ahead");
 
-        Check(look.Step(Vec3.Forward, 0) == null, "no command while still");
-        Check(look.Step(new Vec3(-1, 0, -1), 1) == "look 45.0 8.0", "look command");
+        // The hero faces east (Dota yaw 270). The head looks along the anchor, then 45 degrees left.
+        Check(look.Enter(new Pose(new Vec3(0, 1.6f, 0), Quat.Identity), 270), "first person anchored on gaze");
+        Check(look.Step(Vec3.Forward, 0) == "look 270.0 8.0", "first look along the hero");
+        Check(look.Step(Vec3.Forward, 1) == null, "no command while still");
+        Check(look.Step(new Vec3(-1, 0, -1), 1) == "look 315.0 8.0", "look left raises yaw");
         Check(look.Step(new Vec3(-1, 0, 0), 1.01) == null, "look rate limited");
+        look.Turn(1);
+        Check(look.Body == 240 && look.Step(new Vec3(-1, 0, -1), 2) == "look 285.0 8.0", "snap turn right lowers yaw");
+        look.Recenter(new Pose(new Vec3(0, 1.6f, 0), Quat.LookDir(new Vec3(-1, 0, -1))));
+        Check(Near(look.Body, 285) && look.Step(new Vec3(-1, 0, -1), 3) == null, "recenter keeps the camera");
+
+        // Frames land where Dota rendered them. Yaw 285 is straight along the new anchor.
+        var anchor = look.Anchor;
+        Check(Near(look.Direction(285, 0), anchor) && Near(look.Direction(285, 90), -Vec3.Up)
+              && Near(look.Direction(375, 0), Vec3.Cross(Vec3.Up, anchor)), "Dota angles to headset directions");
+        var angles = look.Angles(look.Direction(300, 20));
+        Check(Near(angles.Yaw, 300) && Near(angles.Pitch, 20), "headset direction back to Dota angles");
+        // Body yaw 285: Dota forward (-sin, cos). A meter ahead and a meter up.
+        var dota = look.ToDota(anchor + Vec3.Up);
+        float bRad = 285 * MathF.PI / 180;
+        Check(Near(dota, new Vec3(-MathF.Sin(bRad), MathF.Cos(bRad), 1) * Look.UnitsPerMeter, .05f), "headset offset to Dota units");
+        var place = look.Place(new FramePose(1, 285, 0, .5f), new Vec3(0, 1.6f, 0), 3);
+        Check(Near(place.Transform(new Vec3(0, 0, -1)), new Vec3(0, 1.6f, 0) + anchor * 3)
+              && Near(place.Transform(new Vec3(.5f, 0, -1)), new Vec3(0, 1.6f, 0) + anchor * 3 - Vec3.Cross(Vec3.Up, anchor) * 3),
+              "frame plane: center ahead, right edge at the projection width");
     }
 
-    static void TestSwing()
+    static void TestBlade()
     {
-        var swing = new Swing(Swing.Blade);
+        var blade = new Blade();
         float dt = 1 / 72f;
         var at = Vec3.Zero;
-        bool Move(float speed) { at += Vec3.Right * speed * dt; return swing.Step(at, dt); }
+        bool Move(float speed) { at += Vec3.Right * speed * dt; return blade.Step(at, at + Vec3.Forward, dt, out _, out _); }
         Check(!Move(0) && !Move(1) && !Move(2), "slow motion ignored");
         Check(!Move(9) && !Move(.5f), "single tracking jump ignored");
-        Check(!Move(5) && Move(5) && !Move(5) && !Move(5), "fast swing strikes once");
-        Check(!Move(-5) && Move(-5) && !Move(-5), "backhand after a reversal");
-        Check(!Move(.2f) && !Move(5) && Move(5), "rest re-arms");
-        swing.Reset();
-        Check(!swing.Step(new Vec3(4, 0, 0), dt) && !swing.Step(Vec3.Zero, dt) && swing.Speed > Swing.Blade, "reset needs two fast frames");
+        Check(!Move(5) && Move(5) && blade.Id == 1 && Move(5) && Move(2) && blade.Id == 1, "swing holds one id");
+        Check(!Move(.5f) && !Move(.2f) && !Move(5) && Move(5) && blade.Id == 2, "rest starts a new swing");
+        blade.Step(at, at, dt, out var lastHilt, out _);
+        Check(Near(lastHilt, at), "previous blade reported for the sweep");
+        blade.Reset();
+        Check(!blade.Step(new Vec3(4, 0, 0), Vec3.Zero, dt, out _, out _) && !blade.Active, "reset needs a fresh start");
+    }
+
+    // Paint a stamp the way Panorama does and decode it.
+    static Color32[] Stamp(int seq, float yaw, float pitch, float focal, int width)
+    {
+        var bits = new List<int>();
+        void Put(int value, int count) { for (int i = 0; i < count; i++) bits.Add(value >> i & 1); }
+        Put(seq, 8);
+        Put((int)MathF.Round(yaw / 360 * 4096) & 4095, 12);
+        Put((int)MathF.Round((pitch + 40) * 4), 9);
+        Put((int)MathF.Round(focal * 1024), 10);
+        var digits = new List<int> { 5, 2 };
+        for (int i = 0; i < 39; i += 3) digits.Add(bits[i] | bits[i + 1] << 1 | bits[i + 2] << 2);
+        digits.Add(digits.Skip(2).Sum() & 7);
+        var row = new Color32[width * 17 / 100];
+        for (int x = 0; x < row.Length; x++)
+        {
+            int d = digits[Math.Min(15, x * 100 / width)];
+            // BGRA bytes as Color32 reads the capture: r holds blue, b holds red.
+            row[x] = new Color32((byte)((d & 1) * 255), (byte)((d >> 1 & 1) * 255), (byte)((d >> 2 & 1) * 255), 255);
+        }
+        return row;
+    }
+
+    static void TestStamp()
+    {
+        var row = Stamp(201, 287.5f, 14.25f, .493f, 1900);
+        Check(FramePose.Decode(row, 1900) is { Seq: 201 } pose && Near(pose.Yaw, 287.5f, .1f) && Near(pose.Pitch, 14.25f)
+              && Near(pose.Focal, .493f, .001f), "pose stamp decoded");
+        row[(2 * 7 + 1) * 1900 / 200] = new Color32(255, 0, 255, 255);
+        Check(FramePose.Decode(row, 1900) == null, "checksum rejects a flipped digit");
+        row = Stamp(1, 0, 8, .5f, 1900);
+        row[(2 * 3 + 1) * 1900 / 200].g = 128;
+        Check(FramePose.Decode(row, 1900) == null, "blended cell rejected");
+        Check(FramePose.Decode(new Color32[400], 1900) == null, "plain frame has no pose");
     }
 
     static void TestSetup()
@@ -149,88 +264,111 @@ static class Checks
         finally { temp.Delete(true); }
     }
 
-    static void TestPairs()
+    // Luminance of a band across the lower middle of a frame, at half resolution.
+    static float[] Band(Tex texture)
     {
-        var rows = new Color32[800 * Stereo.Rows];
-        var rng = new Random(117);
-        for (int i = 800; i < rows.Length; i++) rows[i].g = (byte)rng.Next(256);
-        var right = new Color32[rows.Length];
-        Array.Copy(rows, 6, right, 0, rows.Length - 6);
-        Check(!Stereo.Disparity(rows, rows) && !Stereo.Disparity(right, rows) && Stereo.Disparity(rows, right),
-            "stereo rejects identical or reversed images");
-        Stamp l = new(false, 128*256 + 1), r = new(true, l.Value);
-        var s = new Stereo();
-        Check(!s.Accept(r,right,1) && !s.Accept(l,rows,2) && !s.Accept(r with {Value=r.Value+1},right,3)
-            && !s.Accept(r,right,4), "no orphan or mismatched pairs");
-        Check(!s.Accept(l,rows,5) && !s.Accept(r,right,106), "no stale left eye");
-        Check(!s.Accept(l,rows,120) && s.Accept(r,right,140) && s.Fresh(150) && !s.Fresh(341), "fresh pair expires");
-        s.Reset();
-        Check(!s.Fresh(150), "leaving first person drops the last pair");
-        for(int i = 0; i < 18; i++)
-            rows[i*8+4] = i == 0 ? new Color32(255,255,0,255) : i == 17 ? new Color32(0,255,0,255) :
-                (l.Value & (1 << (i-1))) != 0 ? new Color32(0,255,255,255) : new Color32(255,0,0,255);
-        Check(Stamp.Decode(rows.AsSpan(0,800)) == l, "Panorama eye tag decoded");
-        rows[4] = default;
-        Check(Stamp.Decode(rows.AsSpan(0,800)) == null, "missing marker rejected");
+        var pixels = texture.GetColorData<Color32>();
+        int w = texture.Width, h = texture.Height;
+        var band = new float[w / 2];
+        for (int y = h * 55 / 100; y < h * 75 / 100; y += 4)
+            for (int x = 0; x < band.Length; x++)
+            {
+                var c = pixels[y * w + 2 * x];
+                band[x] += c.r + c.g + c.b;
+            }
+        return band;
     }
 
-    static void TestStereo()
+    // Horizontal shift in full-resolution pixels that best maps band a onto band b.
+    static int Shift(float[] a, float[] b, int range)
+    {
+        int best = 0;
+        double bestError = double.MaxValue;
+        for (int d = -range; d <= range; d++)
+        {
+            double error = 0;
+            int n = 0;
+            for (int x = range; x < a.Length - range; x += 2)
+            {
+                error += Math.Abs(a[x] - b[x + d]);
+                n++;
+            }
+            if (error / n < bestError) { bestError = error / n; best = d; }
+        }
+        return best * 2;
+    }
+
+    // Live check with a melee hero on the local map: the pose stamped on each frame must match
+    // the view that Dota rendered. Step the camera yaw and compare the measured image shift
+    // with the stamped yaw change, also against stamps one frame early or late.
+    static void TestPose()
     {
         using var link = new Workshop();
         var state = link.ConnectAddon();
-        Check(state.Kind != Kind.None, "compatible hero selected");
-        Check(SK.Initialize(new SKSettings { appName = "Stereo check", mode = AppMode.Offscreen,
-            noFlatscreenFallback = true }), "D3D11 init");
+        Check(state.Kind == Kind.Blade, "melee hero selected");
+        Check(SK.Initialize(new SKSettings { appName = "Pose check", mode = AppMode.Offscreen, noFlatscreenFallback = true }), "D3D11 init");
+        bool entered = !state.Eye;
         try
         {
             using var capture = new Capture(Capture.GameWindow());
-            var stage = new Stage(capture, link);
-            if (!state.Eye) link.Send("view");
+            if (entered) link.Send("view");
             var timer = Stopwatch.StartNew();
-            int frames = 0, fresh = 0, shown = 0, stationary = 0;
-            double nextLook = 4;
-            while (timer.Elapsed.TotalSeconds < 8)
+            while (link.Poll() is not { Eye: true } && timer.Elapsed.TotalSeconds < 3) { SK.Step(() => capture.Update()); Thread.Sleep(5); }
+            float baseYaw = link.Poll()!.Yaw;
+            var poses = new List<FramePose>();
+            var bands = new List<float[]>();
+            var times = new List<long>();
+            int seen = 0;
+            timer.Restart();
+            double nextLook = 0;
+            while (timer.Elapsed.TotalSeconds < 6)
             {
-                SK.Step(() => {
-                    var current = link.Poll()!;
-                    capture.Update(current.Eye);
-                    if (!capture.Ready || !current.Eye) return;
-                    double t = timer.Elapsed.TotalSeconds;
-                    if (!state.Eye && t >= nextLook)
-                    {
-                        if (nextLook == 4) stationary = shown;
-                        nextLook = t + .025;
-                        link.Send(FormattableString.Invariant($"look {20*Math.Sin(t-4):F1} {18-10*Math.Cos(t-4):F1}"));
-                    }
-                    frames++;
-                    if (capture.Stereo.Fresh(Capture.Now)) fresh++;
-                    if (capture.Stereo.Count != shown)
-                    {
-                        if (shown == 0)
-                        {
-                            var a = capture.Left.GetColorData<Color32>();
-                            var b = capture.Right.GetColorData<Color32>();
-                            int w = capture.Left.Width;
-                            int y = capture.Left.Height / 200;
-                            var l = Stamp.Decode(a.AsSpan(w*y,w));
-                            var r = Stamp.Decode(b.AsSpan(w*y,w));
-                            Check(l is { Right:false } && r is { Right:true } && l.Value.Value == r.Value.Value,
-                                $"left/right textures with same ID, focal {capture.Stereo.Focal:F3}");
-                        }
-                        shown = capture.Stereo.Count;
-                    }
-                    stage.Draw(current);
+                double t = timer.Elapsed.TotalSeconds;
+                if (t >= nextLook)
+                {
+                    // Hold each yaw for about a third of a second.
+                    float yaw = baseYaw + ((int)(t * 3) % 2 == 0 ? 0 : 12);
+                    link.Send(FormattableString.Invariant($"look {(yaw + 360) % 360:F1} 15.0"));
+                    nextLook = t + .025;
+                }
+                SK.Step(() =>
+                {
+                    link.Poll();
+                    capture.Update();
+                    if (capture.Posed == seen) return;
+                    seen = capture.Posed;
+                    var frame = capture.Frames().First();
+                    poses.Add(frame.Pose);
+                    times.Add(frame.Time);
+                    bands.Add(Band(frame.Texture));
                 });
-                Thread.Sleep(2);
             }
-            Console.WriteLine($"Stereo in 8s: {shown}/{capture.Stereo.Candidates} pairs, {fresh}/{frames} fresh steps");
-            if (!state.Eye)
-                Check(stationary > 0 && shown > stationary, $"stationary {stationary}, moving gaze {shown-stationary}");
-            Check(shown >= 3 && fresh > 0, "confirmed stereo from Dota");
+            double seconds = (times[^1] - times[0]) / 1000.0;
+            Console.WriteLine($"Posed frames read: {poses.Count} in {seconds:F1}s ({poses.Count / seconds:F0}/s), focal {poses[^1].Focal:F3}");
+            Check(poses.Count > 60, "posed frames stream from first person");
+            int width = capture.Texture.Width;
+            double[] error = new double[3];
+            int jumps = 0;
+            for (int i = 2; i < poses.Count - 2; i++)
+            {
+                int measured = Shift(bands[i - 1], bands[i], 300);
+                for (int k = -1; k <= 1; k++)
+                {
+                    float delta = Look.Delta(poses[i + k].Yaw, poses[i - 1 + k].Yaw) * MathF.PI / 180;
+                    double predicted = width * poses[i].Focal * Math.Tan(delta);
+                    error[k + 1] += Math.Abs(measured - predicted);
+                }
+                if (Math.Abs(Look.Delta(poses[i].Yaw, poses[i - 1].Yaw)) > 6) jumps++;
+            }
+            int pairs = poses.Count - 4;
+            Console.WriteLine($"Yaw steps {jumps}. Mean shift error per pair: stamp one early {error[0] / pairs:F1}px, " +
+                $"matched {error[1] / pairs:F1}px, one late {error[2] / pairs:F1}px");
+            Check(jumps >= 6, "camera stepped while capturing");
+            Check(error[1] < error[0] && error[1] < error[2] && error[1] / pairs < 12, "stamped pose matches the rendered view");
         }
         finally
         {
-            if (!state.Eye && link.Poll()?.Eye == true) link.Send("view");
+            if (entered && link.Poll()?.Eye == true) link.Send("view");
             SK.Shutdown();
         }
     }
@@ -276,21 +414,17 @@ static class Checks
         protected override void OnPaint(PaintEventArgs e)
         {
             if (Exposure < 0) return;
-            var rng = new Random(117);
-            bool right = Exposure % 2 != 0;
-            for (int x = 0; x <= Width; x += 4)
-                e.Graphics.FillRectangle(rng.Next(2) == 0 ? System.Drawing.Brushes.Black : System.Drawing.Brushes.White,
-                    x - (right ? 4 : 0), 0, 4, Height);
-            for (int i = 0; i < 18; i++)
+            var row = Stamp(Exposure, 90, 10, .5f, Width);
+            for (int x = 0; x < row.Length; x++)
             {
-                var color = i == 0 ? right ? System.Drawing.Brushes.Magenta : System.Drawing.Brushes.Cyan
-                    : i == 17 ? System.Drawing.Brushes.Lime
-                    : (((Exposure/2 + 32768) >> (i-1)) & 1) == 1 ? System.Drawing.Brushes.Yellow : System.Drawing.Brushes.Blue;
-                e.Graphics.FillRectangle(color, i * Width / 100, 0, Width / 100, 5);
+                var c = row[x];
+                using var brush = new System.Drawing.SolidBrush(System.Drawing.Color.FromArgb(c.b, c.g, c.r));
+                e.Graphics.FillRectangle(brush, x, 0, 1, Math.Max(2, Height / 100));
             }
         }
     }
 
+    // A test window with its own colour and a painted pose stamp goes through WGC into the frame history.
     static void TestCapture()
     {
         using var window = new Pattern { Width = 600, Height = 200, FormBorderStyle = FormBorderStyle.None,
@@ -316,45 +450,50 @@ static class Checks
                 });
                 Thread.Sleep(16);
             }
-            Check(match, "WGC to SK texture center pixel BGRA");
-            Renderer.EnableSky = false;
-            Renderer.ClearColor = Color.Black;
-            var mat = Stage.StereoMaterial();
-            var target = Tex.RenderTarget(128, 128, 1);
-            mat["leftEye"] = capture.Texture;
-            mat["rightEye"] = Tex.Black;
-            mat["lens"] = new Vec4(1, 3, 0, 0);
-            SK.Step(() => {
-                Mesh.Quad.Draw(mat, Matrix.T(Vec3.Forward));
-                Renderer.RenderTo(target, Matrix.Identity, Matrix.Perspective(90, 1, .01f, 100));
-            });
-            SK.Step(() => {});
-            var rendered = target.GetColorData<Color32>();
-            var center = rendered[64*128+64];
-            Check(center.b > 150 && center.g > 25 && rendered[10].b < 10,
-                $"stereo shader projects left eye with clipped periphery ({center.r},{center.g},{center.b})");
-            for (int i = 0; i < 40 && capture.Stereo.Count < 3; i++)
+            Check(match && capture.Posed == 0, "WGC to SK texture center pixel BGRA, no pose without a stamp");
+            for (int i = 1; i < 40 && capture.Posed < 3; i++)
             {
                 window.Exposure = i;
                 window.Refresh();
                 for (int j = 0; j < 4; j++)
                 {
                     Application.DoEvents();
-                    SK.Step(() => {
-                        capture.Update(true);
-                        if (!capture.Stereo.Fresh(Capture.Now)) return;
-                        mat["leftEye"] = capture.Left;
-                        mat["rightEye"] = capture.Right;
-                        mat["lens"] = new Vec4(1, 3, 0, 0);
-                        Mesh.Quad.Draw(mat, Matrix.T(Vec3.Forward));
-                    });
+                    SK.Step(() => capture.Update());
                     Thread.Sleep(8);
                 }
             }
-            Check(capture.Stereo.Count >= 3 && capture.Stereo.Fresh(Capture.Now), "WGC pairs from alternating test pattern");
-            var l = Stamp.Decode(capture.Left.GetColorData<Color32>().AsSpan(600, 600));
-            var r = Stamp.Decode(capture.Right.GetColorData<Color32>().AsSpan(600, 600));
-            Check(l is { Right:false } && r is { Right:true } && l.Value.Value == r.Value.Value, "WGC eye texture routing");
+            Check(capture.Posed >= 3 && capture.Frames().First().Pose is { Yaw: 90, Pitch: 10 }, "WGC frames carry the painted pose");
+            var newest = capture.Frames().Take(2).ToArray();
+            Check(newest[0].Pose.Seq != newest[1].Pose.Seq && newest[0].Texture != newest[1].Texture, "history keeps separate frames");
+        }
+        finally { SK.Shutdown(); }
+    }
+
+    // Save the current Dota viewport as PNG, for inspecting the camera without a headset.
+    static void Shot(string png)
+    {
+        Check(SK.Initialize(new SKSettings { appName = "Shot", mode = AppMode.Offscreen, noFlatscreenFallback = true }), "D3D11 init");
+        try
+        {
+            using var capture = new Capture(Capture.GameWindow());
+            var timer = Stopwatch.StartNew();
+            while (!capture.Ready && timer.Elapsed.TotalSeconds < 5) { SK.Step(() => capture.Update()); Thread.Sleep(10); }
+            Check(capture.Ready, "frame captured");
+            var tex = capture.Posed > 0 ? capture.Frames().First().Texture : capture.Texture;
+            var pixels = tex.GetColorData<Color32>();
+            using var bmp = new System.Drawing.Bitmap(tex.Width, tex.Height, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+            var data = bmp.LockBits(new System.Drawing.Rectangle(0, 0, tex.Width, tex.Height),
+                System.Drawing.Imaging.ImageLockMode.WriteOnly, bmp.PixelFormat);
+            var bytes = new byte[pixels.Length * 4];
+            for (int i = 0; i < pixels.Length; i++)
+            {
+                // Color32 holds the native BGRA order of the capture.
+                bytes[i * 4] = pixels[i].r; bytes[i * 4 + 1] = pixels[i].g; bytes[i * 4 + 2] = pixels[i].b; bytes[i * 4 + 3] = 255;
+            }
+            System.Runtime.InteropServices.Marshal.Copy(bytes, 0, data.Scan0, bytes.Length);
+            bmp.UnlockBits(data);
+            bmp.Save(png, System.Drawing.Imaging.ImageFormat.Png);
+            Console.WriteLine($"Saved {png} {tex.Width}x{tex.Height}" + (capture.Posed > 0 ? $" pose {capture.Frames().First().Pose}" : ""));
         }
         finally { SK.Shutdown(); }
     }

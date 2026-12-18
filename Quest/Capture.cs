@@ -9,6 +9,14 @@ using WinRT;
 
 namespace QuestRange;
 
+// A first-person frame and the camera it was rendered with.
+sealed class Frame(Tex texture)
+{
+    public readonly Tex Texture = texture;
+    public FramePose Pose;
+    public long Time;
+}
+
 // Capture just the game window. Share SK's device and copy the texture
 // on its render thread before releasing each borrowed WGC frame.
 sealed class Capture : IDisposable
@@ -85,6 +93,9 @@ sealed class Capture : IDisposable
         return result;
     }
 
+    // Recent first-person frames stay where they were rendered. They fill the view
+    // while the game camera catches up with a fast head turn.
+    public const int History = 4;
     readonly IDirect3DDevice device = WrapDevice();
     readonly nint context = ImmediateContext();
     readonly GraphicsCaptureItem item;
@@ -93,15 +104,15 @@ sealed class Capture : IDisposable
     readonly Stopwatch sinceFrame = Stopwatch.StartNew();
     readonly int left, top;
     readonly Windows.Graphics.SizeInt32 size;
-    public readonly Tex Texture = new(TexType.ImageNomips, TexFormat.Bgra32);
     readonly Tex sample = new(TexType.ImageNomips, TexFormat.Bgra32);
-    Color32[] rows, saved;
-    Tex pending = new(TexType.ImageNomips, TexFormat.Bgra32);
-    public Tex Left { get; private set; } = new(TexType.ImageNomips, TexFormat.Bgra32);
-    public Tex Right { get; } = new(TexType.ImageNomips, TexFormat.Bgra32);
-    public Stereo Stereo { get; } = new();
+    readonly Frame[] frames = new Frame[History];
+    Color32[] row;
+    int newest = -1;
+    public readonly Tex Texture = new(TexType.ImageNomips, TexFormat.Bgra32);
     public static long Now => (long)(Stopwatch.GetTimestamp() * (1000.0 / Stopwatch.Frequency));
     public bool Ready { get; private set; }
+    public int Posed { get; private set; }
+
     public Capture(nint window)
     {
         var factory = GraphicsCaptureItem.As<IGraphicsCaptureItemInterop>();
@@ -121,10 +132,14 @@ sealed class Capture : IDisposable
             top = origin.Y - bounds.Top;
             if (left < 0 || top < 0 || left + client.Right > size.Width || top + client.Bottom > size.Height)
                 throw new IOException("Game viewport exceeds the captured frame.");
-            foreach (var tex in new[] { Texture, Left, Right, pending }) tex.SetSize(client.Right, client.Bottom);
-            sample.SetSize(client.Right, Stereo.Rows);
-            rows = new Color32[client.Right * Stereo.Rows];
-            saved = new Color32[rows.Length];
+            Texture.SetSize(client.Right, client.Bottom);
+            for (int i = 0; i < History; i++)
+            {
+                frames[i] = new Frame(new Tex(TexType.ImageNomips, TexFormat.Bgra32));
+                frames[i].Texture.SetSize(client.Right, client.Bottom);
+            }
+            sample.SetSize(Math.Min(client.Right, client.Right * (FramePose.Cells + 1) / 100), 1);
+            row = new Color32[sample.Width];
         }
         finally { SetThreadDpiAwarenessContext(previous); }
         pool = Direct3D11CaptureFramePool.CreateFreeThreaded(device,
@@ -133,21 +148,28 @@ sealed class Capture : IDisposable
         session.StartCapture();
     }
 
-    public void Update(bool stereo = false)
+    // Posed first-person frames, newest first.
+    public IEnumerable<Frame> Frames()
     {
-        if (!stereo) Stereo.Reset();
-        // Both slots may be occupied if the desktop refreshes faster than OpenXR.
-        for (int i = 0; i < 2; i++)
+        for (int i = 0; i < Math.Min(Posed, History); i++)
+            yield return frames[(newest - i + History) % History];
+    }
+
+    public void Update()
+    {
+        // Keep only the latest frame. Both slots may be full when the desktop refreshes faster than OpenXR.
+        Direct3D11CaptureFrame? latest = null;
+        while (pool.TryGetNextFrame() is { } frame)
         {
-            using var frame = pool.TryGetNextFrame();
-            if (frame == null) break;
-            ReadFrame(frame, stereo);
+            latest?.Dispose();
+            latest = frame;
         }
+        if (latest != null) using (latest) ReadFrame(latest);
         if (sinceFrame.Elapsed.TotalSeconds > 5)
             throw new IOException("Захват остановился. Разверни окно Dota 2, выбери его и перезапусти Quest Range.");
     }
 
-    unsafe void ReadFrame(Direct3D11CaptureFrame frame, bool stereo)
+    unsafe void ReadFrame(Direct3D11CaptureFrame frame)
     {
         if (frame.ContentSize.Width != size.Width || frame.ContentSize.Height != size.Height)
             throw new IOException("Window resized. Restart Quest Range after resizing Dota.");
@@ -157,34 +179,36 @@ sealed class Capture : IDisposable
         try
         {
             // ID3D11DeviceContext::CopySubresourceRegion, slot 46 in d3d11.h.
-            int* box = stackalloc int[] { left, top, 0, left + Texture.Width, top + Texture.Height, 1 };
             var copy = (delegate* unmanaged[Stdcall]<nint,nint,int,int,int,int,nint,int,int*,void>)(*(nint**)context)[46];
-            if (!stereo) copy(context, Texture.GetNativeSurface(), 0, 0, 0, 0, texture, 0, box);
-            else
+            int stamp = top + Texture.Height / 200;
+            int* box = stackalloc int[] { left, stamp, 0, left + sample.Width, stamp + 1, 1 };
+            copy(context, sample.GetNativeSurface(), 0, 0, 0, 0, texture, 0, box);
+            sample.GetColorData(ref row);
+            var target = Texture;
+            if (FramePose.Decode(row, Texture.Width) is FramePose pose
+                && (newest < 0 || frames[newest].Pose.Seq != pose.Seq))
             {
-                for (int i = 0; i < Stereo.Rows; i++)
-                {
-                    box[1] = top + (i == 0 ? Texture.Height / 200 : i * Texture.Height / Stereo.Rows);
-                    box[4] = box[1] + 1;
-                    copy(context, sample.GetNativeSurface(), 0, 0, i, 0, texture, 0, box);
-                }
-                sample.GetColorData(ref rows);
-                var tag = Stamp.Decode(rows.AsSpan(0, Texture.Width));
-                long time = (long)frame.SystemRelativeTime.TotalMilliseconds;
-                bool accepted = Stereo.Accept(tag, rows, time);
-                if (accepted || tag is { Right: false })
-                {
-                    box[1] = top;
-                    box[4] = top + Texture.Height;
-                    copy(context, (accepted ? Right : pending).GetNativeSurface(), 0, 0, 0, 0, texture, 0, box);
-                    if (accepted) (Left, pending) = (pending, Left);
-                    else (rows, saved) = (saved, rows);
-                }
+                newest = (newest + 1) % History;
+                frames[newest].Pose = pose;
+                frames[newest].Time = Now;
+                target = frames[newest].Texture;
+                Posed++;
             }
+            box[1] = top;
+            box[3] = left + Texture.Width;
+            box[4] = top + Texture.Height;
+            copy(context, target.GetNativeSurface(), 0, 0, 0, 0, texture, 0, box);
             sinceFrame.Restart();
             Ready = true;
         }
         finally { Marshal.Release(texture); }
+    }
+
+    // Leaving first person drops the frames of the last visit.
+    public void Forget()
+    {
+        Posed = 0;
+        newest = -1;
     }
 
     public void Dispose()

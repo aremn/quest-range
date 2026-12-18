@@ -3,15 +3,21 @@ using static System.FormattableString;
 
 namespace QuestRange;
 
+// Maps the headset to the first-person Dota camera. The anchor is the floor-plane direction
+// of the head at the last recenter. Body is the Dota yaw that the anchor looks along
+// (degrees, counter-clockwise, 0 looks north). Snap turns and recenters change Body.
 sealed class Look
 {
     public const float Level = 8, Lowest = 0, Highest = 55, Distance = 1.8f, Width = 3.1f;
+    // Panorama places the first-person eye this high above the hero origin. It matches a 1.6 m eye.
+    public const float Eye = 140, UnitsPerMeter = Eye / 1.6f;
     public const double Interval = .025;
     Vec3 anchor = Vec3.Forward, pivot;
-    float yaw, pitch = Level;
+    float sentYaw = float.NaN, sentPitch;
     double nextAt;
 
-    public float Pitch => pitch;
+    public float Body { get; private set; }
+    public Vec3 Anchor => anchor;
 
     // Degrees to the left of the anchor, matching Dota's counter-clockwise yaw.
     public static float Yaw(Vec3 anchor, Vec3 forward)
@@ -26,29 +32,89 @@ sealed class Look
     public static float CameraPitch(Vec3 forward) =>
         Math.Clamp(Level - MathF.Asin(Math.Clamp(forward.y, -1, 1)) * 180 / MathF.PI, Lowest, Highest);
 
-    static float Delta(float a, float b) => (a - b + 540) % 360 - 180;
+    public static float Delta(float a, float b) => ((a - b) % 360 + 540) % 360 - 180;
+    static float Wrap(float yaw) => (yaw % 360 + 360) % 360;
 
-    public bool Reset(Pose head, float pitch = Level)
+    public bool Reset(Pose head)
     {
         var flat = new Vec3(head.Forward.x, 0, head.Forward.z);
         if (flat.Magnitude < .1f) return false;
         anchor = flat.Normalized;
         pivot = head.position;
-        yaw = 0;
-        this.pitch = pitch;
+        return true;
+    }
+
+    // First person starts where the hero faces.
+    public bool Enter(Pose head, float body)
+    {
+        if (!Reset(head)) return false;
+        Body = Wrap(body);
+        sentYaw = float.NaN;
         nextAt = 0;
         return true;
     }
 
+    // The anchor moves to the current gaze. The camera stays put.
+    public void Recenter(Pose head)
+    {
+        float yaw = Yaw(anchor, head.Forward);
+        if (Reset(head)) Body = Wrap(Body + yaw);
+    }
+
+    // Turn the body right (1) or left (-1). The world rotates around the player.
+    public void Turn(int direction) => Body = Wrap(Body - 30 * direction);
+
+    public float CameraYaw(Vec3 forward) => Wrap(Body + Yaw(anchor, forward));
+
     // A look command when the head moved far enough, at most every Interval seconds.
     public string? Step(Vec3 forward, double now)
     {
-        float y = Yaw(anchor, forward), p = CameraPitch(forward);
-        if (now < nextAt || (Math.Abs(Delta(y, yaw)) < .35f && Math.Abs(p - pitch) < .35f)) return null;
-        yaw = y;
-        pitch = p;
+        float y = CameraYaw(forward), p = CameraPitch(forward);
+        if (now < nextAt || (Math.Abs(Delta(y, sentYaw)) < .35f && Math.Abs(p - sentPitch) < .35f)) return null;
+        sentYaw = y;
+        sentPitch = p;
         nextAt = now + Interval;
         return Invariant($"look {y:F1} {p:F1}");
+    }
+
+    // Headset direction of a Dota camera yaw and pitch (degrees down).
+    public Vec3 Direction(float yaw, float pitch)
+    {
+        float r = Delta(yaw, Body) * MathF.PI / 180, t = pitch * MathF.PI / 180;
+        var flat = new Vec3(anchor.x * MathF.Cos(r) + anchor.z * MathF.Sin(r), 0,
+            -anchor.x * MathF.Sin(r) + anchor.z * MathF.Cos(r));
+        return flat * MathF.Cos(t) - Vec3.Up * MathF.Sin(t);
+    }
+
+    // Dota yaw and pitch of a headset direction.
+    public (float Yaw, float Pitch) Angles(Vec3 direction)
+    {
+        var dir = direction.Normalized;
+        float yaw = Wrap(Body + MathF.Atan2(Vec3.Dot(dir, Vec3.Cross(Vec3.Up, anchor)), Vec3.Dot(dir, anchor)) * 180 / MathF.PI);
+        return (yaw, -MathF.Asin(Math.Clamp(dir.y, -1, 1)) * 180 / MathF.PI);
+    }
+
+    // Dota world offset in units of a headset offset in meters.
+    public Vec3 ToDota(Vec3 offset)
+    {
+        float f = Vec3.Dot(offset, anchor), l = Vec3.Dot(offset, Vec3.Cross(Vec3.Up, anchor));
+        float b = Body * MathF.PI / 180;
+        return new Vec3(-f * MathF.Sin(b) - l * MathF.Cos(b), f * MathF.Cos(b) - l * MathF.Sin(b), offset.y) * UnitsPerMeter;
+    }
+
+    // Image plane of a first-person frame: camera-space vertices (x, y, -1) land at distance
+    // meters along the frame's view, scaled by its projection.
+    public Matrix Place(FramePose pose, Vec3 eye, float distance)
+    {
+        var forward = Direction(pose.Yaw, pose.Pitch);
+        var right = Vec3.Cross(forward, Vec3.Up).Normalized;
+        var up = Vec3.Cross(right, forward);
+        float s = distance / pose.Focal;
+        return new Matrix(
+            right.x * s, right.y * s, right.z * s, 0,
+            up.x * s, up.y * s, up.z * s, 0,
+            -forward.x * distance, -forward.y * distance, -forward.z * distance, 0,
+            eye.x, eye.y, eye.z, 1);
     }
 
     public Panel Map(float aspect) => new(
@@ -56,47 +122,44 @@ sealed class Look
         Vec3.Cross(anchor, Vec3.Up), Vec3.Up, anchor, Width, Width / aspect);
 }
 
-// A fast swing of a tracked point. Two fast frames in a row start a strike, so a
-// single tracking jump does not. Re-arm on rest or a reversal.
-sealed class Swing(float strike)
+// A sword swing: the tip moves faster than Strike for two frames in a row, so a single
+// tracking jump does not count, and the swing ends when the tip slows below Rest.
+// Each swing gets its own id. The game counts at most one hit per swing.
+sealed class Blade
 {
-    public const float Blade = 3.2f, Fist = 2.4f, Rest = 1f;
-    Vec3 last, direction;
-    bool has, armed = true;
+    public const float Length = .85f, Grip = .06f, Strike = 2.2f, Rest = 1f;
+    Vec3 hilt, tip;
+    bool has;
     int fast;
 
-    public float Speed { get; private set; }
+    public int Id { get; private set; }
+    public bool Active { get; private set; }
 
     public void Reset()
     {
         has = false;
-        armed = true;
         fast = 0;
-        Speed = 0;
-        direction = Vec3.Zero;
+        Active = false;
     }
 
-    public bool Step(Vec3 point, float dt)
+    // True while swinging. Outputs the blade of the previous frame for the sweep.
+    public bool Step(Vec3 newHilt, Vec3 newTip, float dt, out Vec3 lastHilt, out Vec3 lastTip)
     {
-        if (!has || dt <= 0)
+        lastHilt = hilt;
+        lastTip = tip;
+        bool had = has;
+        float speed = had && dt > 0 ? (newTip - tip).Magnitude / dt : 0;
+        hilt = newHilt;
+        tip = newTip;
+        has = true;
+        if (!had) return false;
+        fast = speed >= Strike ? fast + 1 : 0;
+        if (!Active && fast >= 2)
         {
-            last = point;
-            has = true;
-            return false;
+            Active = true;
+            Id++;
         }
-        var delta = point - last;
-        Speed = delta.Magnitude / dt;
-        if (Speed >= strike && Vec3.Dot(delta, direction) < -.5f * delta.Magnitude)
-        {
-            armed = true;
-            fast = 0;
-        }
-        if (Speed >= strike) direction = delta.Normalized;
-        last = point;
-        fast = Speed >= strike ? fast + 1 : 0;
-        if (Speed < Rest) armed = true;
-        if (!armed || fast < 2) return false;
-        armed = false;
-        return true;
+        else if (Active && speed < Rest) Active = false;
+        return Active;
     }
 }
