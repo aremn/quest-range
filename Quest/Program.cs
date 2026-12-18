@@ -90,6 +90,8 @@ static class Program
         Capture? screen = null;
         Stage? stage = null;
         Exception? failure = null;
+        // Dota raises its own windows while the hero spawns. Keep pulling the game forward for a few seconds.
+        double focusUntil = 0, focusAt = 0;
         try
         {
             while (SK.Step(() =>
@@ -106,8 +108,13 @@ static class Program
                         link = join.GetAwaiter().GetResult();
                         screen = new Capture(Capture.GameWindow());
                         stage = new Stage(screen, link);
-                        screen.Focus();
+                        focusUntil = Time.Total + 10;
                         Console.WriteLine("VR включён.");
+                    }
+                    if (Time.Total < focusUntil && Time.Total >= focusAt && !screen!.Focused)
+                    {
+                        screen.Focus();
+                        focusAt = Time.Total + .5;
                     }
                     var state = link!.Poll();
                     screen!.Update();

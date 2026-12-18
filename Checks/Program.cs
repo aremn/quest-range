@@ -109,8 +109,15 @@ static class Checks
         {
             using var capture = new Capture(Capture.GameWindow());
             var stage = new Stage(capture, link);
-            if (entered) link.Send("view");
             var head = Input.Head;
+            if (entered)
+            {
+                // The map view first, with the hero row under it.
+                Run0(1.5, stage, link, capture);
+                Run0(.1, stage, link, capture, () => Renderer.Screenshot(Path.Combine(folder, "view-map.png"),
+                    head.position, head.position + head.Forward, 1280, 960, 100));
+                link.Send("view");
+            }
             var grip = new Pose(head.position + new Vec3(.22f, -.3f, -.3f), Quat.LookDir(new Vec3(-.25f, .55f, -1)));
             void Run(double seconds, Action? extra = null)
             {
@@ -145,6 +152,23 @@ static class Checks
         {
             if (entered && link.Poll()?.Eye == true) link.Send("view");
             SK.Shutdown();
+        }
+    }
+
+    static void Run0(double seconds, Stage stage, Workshop link, Capture capture, Action? extra = null)
+    {
+        var timer = Stopwatch.StartNew();
+        while (timer.Elapsed.TotalSeconds < seconds)
+        {
+            SK.Step(() =>
+            {
+                var current = link.Poll()!;
+                capture.Update();
+                if (!capture.Ready) return;
+                stage.Draw(current);
+                extra?.Invoke();
+            });
+            Thread.Sleep(5);
         }
     }
 

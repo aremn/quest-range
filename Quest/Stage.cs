@@ -26,6 +26,12 @@ sealed class Stage
     bool moving, pressed, turning, eye, entered;
     static readonly Color32 Gold = new(255, 190, 77, 255);
     static readonly Color32 Cyan = new(66, 243, 222, 255);
+    // Heroes the map view switches to with the right ray: a sword for melee heroes, a bow for the two archers.
+    internal static readonly (string Name, string Label, int Id)[] Roster =
+    [
+        ("juggernaut", "JUGGERNAUT", 8), ("sven", "SVEN", 18), ("phantom_assassin", "PHANTOM ASSASSIN", 44),
+        ("legion_commander", "LEGION COMMANDER", 104), ("drow_ranger", "DROW RANGER", 6), ("windrunner", "WINDRANGER", 21),
+    ];
 
     static Material Lit(Color color)
     {
@@ -71,6 +77,24 @@ sealed class Stage
         if (!look.Reset(Input.Head)) return;
         panel = look.Map(aspect);
         bow.Reset();
+    }
+
+    // A row of hero buttons under the map.
+    Panel Bar => panel with { Center = panel.Center - panel.Up * (panel.Height / 2 + .15f), Height = .18f };
+
+    static int Cell(Vec2 uv) => Math.Min((int)(uv.x * Roster.Length), Roster.Length - 1);
+
+    void DrawRoster(int hero, int hover)
+    {
+        var bar = Bar;
+        float width = bar.Width / Roster.Length;
+        for (int i = 0; i < Roster.Length; i++)
+        {
+            var center = bar.Center + bar.Right * ((i + .5f) * width - bar.Width / 2);
+            Color color = i == hover ? new Color(.1f, .45f, .42f) : Roster[i].Id == hero ? new Color(.5f, .36f, .1f) : new Color(.1f, .1f, .12f);
+            Mesh.Quad.Draw(Material.Unlit, Matrix.TRS(center - bar.Forward * .004f, bar.Facing, new Vec3(width - .02f, bar.Height, 1)), color);
+            Text.Add(Roster[i].Label, Matrix.TRS(center - bar.Forward * .01f, bar.Facing, 1.3f));
+        }
     }
 
     void ResetHands()
@@ -197,6 +221,8 @@ sealed class Stage
             if (panel.Width == 0) return;
             Mesh.Quad.Draw(map, Matrix.TRS(panel.Center, panel.Facing, new Vec3(panel.Width, panel.Height, 1)));
             Text.Add(status, Matrix.TRS(panel.Center + panel.Up * (panel.Height / 2 + .07f), panel.Facing, 2.1f));
+            var hover = tracked ? Bar.Intersect(right.aim.position, right.aim.Forward) : null;
+            DrawRoster(state.Hero, hover is Vec2 cell ? Cell(cell) : -1);
         }
         if (!tracked)
         {
@@ -247,10 +273,17 @@ sealed class Stage
             return;
         }
         bow.Reset();
-        var at = panel.Intersect(right.aim.position, right.aim.Forward);
         bool fire = !pressed && right.trigger > .7f;
         if (right.trigger > .7f) pressed = true;
         if (right.trigger < .25f) pressed = false;
+        var bar = Bar;
+        if (bar.Intersect(right.aim.position, right.aim.Forward) is Vec2 pick)
+        {
+            Lines.Add(right.aim.position, bar.Point(pick), Cyan, .003f);
+            if (fire) link.Send($"hero {Roster[Cell(pick)].Name}");
+            return;
+        }
+        var at = panel.Intersect(right.aim.position, right.aim.Forward);
         if (at is not Vec2 uv) return;
         var point = panel.Point(uv);
         Lines.Add(right.aim.position, point, Cyan, .003f);

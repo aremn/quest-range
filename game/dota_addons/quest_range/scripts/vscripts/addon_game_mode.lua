@@ -4,7 +4,7 @@ local LEVEL = 8 -- camera pitch of the first-person view with the head held leve
 local EYE = 140 -- first-person camera height above the hero's origin, held by Panorama
 local view, yaw, pitch, rapidUntil, readyAt, nextShot = false, 0, LEVEL, 0, 0, 0
 local session, period, feedback, feedbackUntil = nil, 0, "Idle", 0
-local swing, swingDone = -1, true
+local swing, swingDone, switching = -1, true, false
 local archers = { [6] = true, [21] = true }
 local atan2 = math.atan2 or math.atan
 
@@ -121,6 +121,21 @@ local function blade(hero, now, id, v)
     end
 end
 
+-- The headset switches heroes without the mouse. The new hero takes the old one's place, gold and experience.
+local function pick(hero, name)
+    if switching or hero:GetUnitName() == name then return end
+    switching = true
+    PrecacheUnitByNameAsync(name, function()
+        switching = false
+        local old = PlayerResource:GetSelectedHeroEntity(playerID)
+        if not old or old:GetUnitName() == name then return end
+        local new = PlayerResource:ReplaceHeroWith(playerID, name, old:GetGold(), old:GetCurrentXP())
+        if not new then return end
+        UTIL_Remove(old)
+        report(new, GameRules:GetGameTime(), "Idle")
+    end, playerID)
+end
+
 local function input(_, action, ...)
     local args = { ... }
     local hero = PlayerResource:GetSelectedHeroEntity(playerID)
@@ -132,6 +147,10 @@ local function input(_, action, ...)
         return report(hero, now)
     end
     if not hero then return end
+    -- From the map view only: replacing the hero resets the first-person camera.
+    if action == "hero" and not view and args[1] and args[1]:match("^[a-z_]+$") then
+        return pick(hero, "npc_dota_hero_" .. args[1])
+    end
     if action == "view" and kind(hero) ~= 0 then
         view, pitch = not view, LEVEL
         -- Start the first-person view where the hero is facing. The tactical map keeps north up.

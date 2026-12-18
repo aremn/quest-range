@@ -45,7 +45,8 @@ local hero = {
     MoveToPosition=function(_, p) moved = p end,
     PerformAttack=function(_, target, _, _, _, _, useProjectile) hits = hits+1; struck = target; projectile = useProjectile end
 }
-PlayerResource = { SetCustomTeamAssignment=noop, GetSelectedHeroEntity=function() return hero end, GetPlayer=yes }
+local selected = hero
+PlayerResource = { SetCustomTeamAssignment=noop, GetSelectedHeroEntity=function() return selected end, GetPlayer=yes }
 local archerTarget = { IsBaseNPC=yes, IsAlive=yes, IsInvulnerable=no, IsAttackImmune=no,
     GetTeamNumber=function() return 3 end, GetAbsOrigin=function() return Vector(0, distance, 0) end }
 function EntIndexToHScript(i)
@@ -198,4 +199,30 @@ assert(hits == 7)
 time=40.4
 across(11, -30)
 assert(hits == 7)
-io.write("PASS Tools gate, forced hero, hero gate, hidden hero, ping, aim, range, owner, cooldown, rapid, head look, move, blade cover, reach, one strike per swing, view exit\n")
+-- The map view switches heroes: the new one takes the old one's place, gold and experience.
+local replaced, removed, archerHidden
+local drow = { GetHeroID=function() return 6 end, IsRangedAttacker=yes, IsAlive=yes, IsStunned=no, IsDisarmed=no,
+    IsChanneling=no, GetUnitName=function() return "npc_dota_hero_drow_ranger" end,
+    AddNoDraw=function() archerHidden = true end, RemoveNoDraw=function() archerHidden = false end }
+function PrecacheUnitByNameAsync(name, fn, pid) assert(pid == 0 and name == "npc_dota_hero_drow_ranger"); fn() end
+function UTIL_Remove(unit) removed = unit end
+hero.GetUnitName = function() return "npc_dota_hero_juggernaut" end
+hero.GetGold = function() return 625 end
+hero.GetCurrentXP = function() return 230 end
+PlayerResource.ReplaceHeroWith = function(_, pid, name, gold, xp)
+    replaced = { pid, name, gold, xp }
+    selected = drow
+    return drow
+end
+cmd(nil, "hero", "juggernaut")
+cmd(nil, "hero", "Drow;Ranger")
+assert(not replaced, "same hero or a bad name does nothing")
+cmd(nil, "ping", "9")
+cmd(nil, "hero", "drow_ranger")
+assert(not replaced, "no switch in first person")
+cmd(nil, "view")
+cmd(nil, "hero", "drow_ranger")
+assert(replaced[1] == 0 and replaced[2] == "npc_dota_hero_drow_ranger" and replaced[3] == 625 and replaced[4] == 230)
+assert(removed == hero and not archerHidden, "old hero removed")
+assert(printed:match("^QUEST_RANGE 9 0 %d+ %d+ 1 6 "), printed)
+io.write("PASS Tools gate, forced hero, hero switch, hero gate, hidden hero, ping, aim, range, owner, cooldown, rapid, head look, move, blade cover, reach, one strike per swing, view exit\n")
