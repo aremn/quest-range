@@ -24,7 +24,7 @@ static class Checks
         if (args is ["--stereo", var output]) { StereoProbe.Run(output); return; }
         if (args is ["--hands", var path]) { TestHands(path); return; }
         if (args is ["--eyes", var standIn]) { EyeChecks.Transport(standIn); return; }
-        if (args is ["--stereo-live", var eyeFolder]) { EyeChecks.Live(eyeFolder); return; }
+        if (args is ["--stereo-live", var eyeFolder, var soak]) { EyeChecks.Live(eyeFolder, int.Parse(soak)); return; }
         TestSetup();
         var b = new Bow();
         bool Draw(bool shoulder, float length, bool rapid = false)

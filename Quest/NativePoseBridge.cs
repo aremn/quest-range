@@ -19,8 +19,7 @@ internal struct NativePoseSlot
 {
     public ulong FrameId;
     public long QpcPublished;
-    public float FovDeg;
-    public float Aspect;
+    public float TanX, TanY;
     public NativeEyeSlot Left, Right;
 }
 
@@ -113,12 +112,12 @@ internal sealed unsafe class NativePoseBridge : IDisposable
     // True once the DLL answers: this Dota renders both eyes itself.
     public bool Hooked => Volatile.Read(ref ring->Telemetry.PresentCount) != 0;
 
-    public ulong Publish(in NativeEyeSlot left, in NativeEyeSlot right, float fovDeg, float aspect)
+    public ulong Publish(in NativeEyeSlot left, in NativeEyeSlot right, float tanX, float tanY)
     {
         long now = Stopwatch.GetTimestamp(), next = ring->WriteSeq + 1;
         (&ring->Slot0)[next & 7] = new NativePoseSlot
         {
-            FrameId = ++frameId, QpcPublished = now, FovDeg = fovDeg, Aspect = aspect, Left = left, Right = right
+            FrameId = ++frameId, QpcPublished = now, TanX = tanX, TanY = tanY, Left = left, Right = right
         };
         Thread.MemoryBarrier();
         Volatile.Write(ref ring->WriteSeq, next);

@@ -64,8 +64,9 @@ struct EngineTargets {
 
 struct ClientTargets {
     FuncRange addViewsToSceneSystem; // client!loopmodegame.cpp::AddViewsToSceneSystem
+    FuncRange drawDeferredLights;    // client!c_env_deferred_light.cpp::CDeferredLightObjectDesc::DrawArray
     std::string error;
-    bool ok() const { return addViewsToSceneSystem.valid() && error.empty(); }
+    bool ok() const { return addViewsToSceneSystem.valid() && drawDeferredLights.valid() && error.empty(); }
 };
 
 EngineTargets ResolveEngine2Targets(const PeView& engine2);

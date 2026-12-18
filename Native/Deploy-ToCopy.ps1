@@ -1,10 +1,12 @@
 # Deploys or removes the stereo proxy DLL (amd_ags_x64.dll -> amd_ags_x64_orig.dll) strictly inside out/dota-copy/dota.
-# Also brings the addon's Lua in the copy up to date: Quest.exe and Lua must speak the same protocol.
+# Also installs the addon of this build into the copy: Quest.exe, Lua and Panorama must speak the same protocol.
 [CmdletBinding()]
 param(
     [switch]$Remove,
     [string]$CopyRoot = (Join-Path $PSScriptRoot '..\out\dota-copy\dota'),
-    [string]$BuildDll = (Join-Path $PSScriptRoot '..\out\native-build\Release\amd_ags_x64.dll')
+    [string]$BuildDll = (Join-Path $PSScriptRoot '..\out\native-build\Release\amd_ags_x64.dll'),
+    # Built by Pack.ps1.
+    [string]$Client = (Join-Path $PSScriptRoot '..\out\single\Quest.exe')
 )
 $ErrorActionPreference = 'Stop'
 $resolvedCopy = [System.IO.Path]::GetFullPath($CopyRoot)
@@ -49,11 +51,5 @@ if (-not (Test-Path -LiteralPath $orig)) {
 Copy-Item -LiteralPath $BuildDll -Destination $target -Force
 Write-Host "Deployed proxy DLL -> $target (original backed up at amd_ags_x64_orig.dll)"
 
-$scripts = 'game\dota_addons\quest_range\scripts\vscripts'
-foreach ($name in 'addon_game_mode.lua', 'vr_modifiers.lua') {
-    $installed = Join-Path $resolvedCopy "$scripts\$name"
-    # Delete first: the copy shares some files with the regular installation through hard links.
-    if (Test-Path -LiteralPath $installed) { Remove-Item -LiteralPath $installed -Force }
-    Copy-Item -LiteralPath (Join-Path $PSScriptRoot "..\$scripts\$name") -Destination $installed
-}
-Write-Host "Updated addon Lua in the copy"
+& $Client --install $resolvedCopy
+if ($LASTEXITCODE -ne 0) { throw 'Could not install the addon into the copy.' }

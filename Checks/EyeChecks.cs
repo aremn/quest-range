@@ -53,6 +53,8 @@ static unsafe class EyeChecks
         var (x, y) = WorldLayer.Cover([(-.9f, .75f, .8f, -.95f), (-.75f, .9f, .8f, -.95f)]);
         Check(Math.Abs(x - MathF.Tan(.9f)) < 1e-4 && Math.Abs(y - MathF.Tan(.95f)) < 1e-4, "one frustum covers both eyes");
         Check(WorldLayer.Layout is [64, 40, 64, 24, 96, 48], "OpenXR layouts: " + string.Join(" ", WorldLayer.Layout));
+        Check(WorldLayer.Fit((1.25f, 1.15f), 1344, 1344) == (1.25f, 1.25f) && WorldLayer.Fit((1, 1), 1600, 800) == (2, 1),
+            "the window shape decides the vertical field of view");
         using var bridge = new NativePoseBridge("_test");
         Check(!bridge.Hooked && bridge.Publish(ahead, right, 100, 1) == 1 && bridge.Publish(ahead, right, 100, 1) == 2, "poses are numbered from one");
     }
@@ -166,7 +168,8 @@ static unsafe class EyeChecks
     }
 
     // The isolated Dota copy must be on the map. Checks the field of view, the labels of the pairs, and the rate.
-    public static void Live(string folder) => Offscreen(() =>
+    // Then looks around for the given seconds: a resource that the game frees twice hangs it only after a while.
+    public static void Live(string folder, int soak) => Offscreen(() =>
     {
         Directory.CreateDirectory(folder);
         using var link = new Workshop();
@@ -177,7 +180,11 @@ static unsafe class EyeChecks
         Thread.Sleep(1000);
         using var bridge = new NativePoseBridge();
         using var pairs = new EyePairs(bridge, Backend.D3D11.D3DDevice);
-        const float tanX = 1.25f, tanY = 1.15f, half = .032f * Look.UnitsPerMeter;
+        // Dota stops drawing behind other windows.
+        using var screen = new Capture(Capture.GameWindow());
+        screen.Focus();
+        (float X, float Y) need = (1.25f, 1.15f);
+        const float half = .032f * Look.UnitsPerMeter;
         ulong last = 0;
 
         ulong Send(float yaw, float pitch)
@@ -185,7 +192,7 @@ static unsafe class EyeChecks
             float a = yaw * MathF.PI / 180;
             var left = new NativeEyeSlot { OffsetX = -MathF.Sin(a) * half, OffsetY = MathF.Cos(a) * half, PitchDeg = pitch, YawDeg = yaw };
             var right = left with { OffsetX = -left.OffsetX, OffsetY = -left.OffsetY };
-            return bridge.Publish(left, right, 2 * MathF.Atan(tanX) * 180 / MathF.PI, tanX / tanY);
+            return bridge.Publish(left, right, need.X, need.Y);
         }
 
         // Runs poses at 90 Hz and hands every new pair to the callback.
@@ -227,9 +234,9 @@ static unsafe class EyeChecks
         Console.WriteLine($"     eye {pairs.Width}x{pairs.Height}");
         // Turning left moves the picture right. Looking down moves it up.
         float turned = Shift(still.Left, Hold(48, 12).Left, size, false, 90), tilted = Shift(still.Left, Hold(45, 15).Left, size, true, 90);
+        var (tanX, tanY) = WorldLayer.Fit(need, pairs.Width, pairs.Height);
         float wantX = pairs.Width / 2f / tanX * MathF.Tan(3 * MathF.PI / 180), wantY = -pairs.Height / 2f / tanY * MathF.Tan(3 * MathF.PI / 180);
         Console.WriteLine($"     3 degrees of yaw: {turned:F1} px, expected {wantX:F1}. Pitch: {tilted:F1} px, expected {wantY:F1}");
-        Check(Math.Abs(turned - wantX) < 2.5f && Math.Abs(tilted - wantY) < 2.5f, "the game renders the requested field of view");
 
         // Odd and even poses look in different directions. A pair with a neighbor's label shows the wrong one.
         var other = Hold(75, 12);
@@ -249,9 +256,23 @@ static unsafe class EyeChecks
         gaps.Sort();
         var telemetry = bridge.Telemetry;
         Console.WriteLine($"     {count} pairs in 5 s, {wrong} mislabelled, gap p50 {gaps[gaps.Count / 2]:F1} ms p95 {gaps[gaps.Count * 95 / 100]:F1} ms, pose to present p50 {telemetry.P50PoseToPresentUs / 1000.0:F1} ms p95 {telemetry.P95PoseToPresentUs / 1000.0:F1} ms");
-        Check(count > 100 && wrong == 0, "every live pair shows the pose it is labelled with");
+        int soaked = 0;
+        double longest = 0;
+        stamp.Restart();
+        Run(soak, n => (45 + n % 1440 / 4f, 12 + 20 * MathF.Sin(n / 60f)), (_, _) =>
+        {
+            longest = Math.Max(longest, stamp.Elapsed.TotalMilliseconds);
+            stamp.Restart();
+            soaked++;
+        });
+        longest = Math.Max(longest, stamp.Elapsed.TotalMilliseconds);
+        Console.WriteLine($"     {soaked} pairs in {soak} s, longest gap {longest:F0} ms");
         bridge.Idle();
         link.Send("view");
         Thread.Sleep(200);
+        // Both results matter for one restart of the game, so fail only after all measurements.
+        Check(soaked > soak * 40 && longest < 1000, "the game keeps rendering both eyes");
+        Check(count > 100 && wrong == 0, "every live pair shows the pose it is labelled with");
+        Check(Math.Abs(turned - wantX) < 1.5f && Math.Abs(tilted - wantY) < 1.5f, "the game renders the requested field of view");
     });
 }

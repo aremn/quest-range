@@ -375,6 +375,11 @@ ClientTargets ResolveClientTargets(const PeView& client) {
         out.error = "client: failed to uniquely resolve loopmodegame::AddViewsToSceneSystem";
         return out;
     }
+    out.drawDeferredLights = client.FindUniqueFunctionByString("CDeferredLightObjectDesc::DrawArray");
+    if (!out.drawDeferredLights.valid()) {
+        out.error = "client: failed to uniquely resolve CDeferredLightObjectDesc::DrawArray";
+        return out;
+    }
     return out;
 }
 

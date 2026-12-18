@@ -104,6 +104,7 @@ int main(int argc, char** argv) {
         if (!ct.error.empty()) std::printf("  client error: %s\n", ct.error.c_str());
         Check(ct.ok(), "resolve all client targets dynamically");
         Check(ct.addViewsToSceneSystem.beginRva == 0x1c81e40, "client AddViewsToSceneSystem matches Ghidra RVA 0x1c81e40");
+        Check(ct.drawDeferredLights.beginRva == 0x1bb2550, "client CDeferredLightObjectDesc::DrawArray is at RVA 0x1bb2550");
     }
 
     std::printf("\nResult: %s (%d failures)\n", g_failures == 0 ? "ALL PASSED" : "FAILED", g_failures);

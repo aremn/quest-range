@@ -591,7 +591,6 @@ void SafeWriteViewSetup(void* splitParams, const SavedViewSetup& s) {
         std::memcpy(vs + 0x554, s.cullOrigin, 12);
         std::memcpy(vs + 0x560, s.cullAngles, 12);
         std::memcpy(vs + 0x498, &s.fov, 4);
-        std::memcpy(vs + 0x4d4, &s.aspect, 4);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
     }
 }
@@ -602,8 +601,9 @@ SavedViewSetup EyeView(const SavedViewSetup& base, const qr::PoseRingSlot& pose,
         view.origin[i] = view.cullOrigin[i] = base.origin[i] + eye.offsetDota[i];
         view.angles[i] = view.cullAngles[i] = eye.anglesDeg[i];
     }
-    view.fov = pose.fovDeg;
-    view.aspect = pose.aspect;
+    // The engine takes a horizontal field of view and derives the vertical one from the window shape,
+    // whatever aspect the view setup holds. WorldLayer.Fit in Quest.exe repeats this formula.
+    view.fov = 2 * std::atan((std::max)(pose.tanX, pose.tanY * base.aspect)) * 180 / 3.14159265f;
     return view;
 }
 
@@ -773,6 +773,18 @@ HMODULE WaitForModule(const wchar_t* name, int maxWaitMs) {
     return nullptr;
 }
 
+// The client draws deferred lights on worker threads and keeps the state of each light in the light itself:
+// "the light changed: free its constant buffer, fill a transient one, bind it". One view draws a light once per frame.
+// Two eyes draw it on two threads, both free the same buffer, and the free list of the render device becomes a loop.
+using DrawLightsFn = void(__fastcall*)(void*, void*, void*, int, void*, void*, void*);
+DrawLightsFn g_origDrawLights = nullptr;
+std::mutex g_lightsMutex;
+
+void __fastcall HookDrawLights(void* desc, void* context, void* draws, int count, void* view, void* layer, void* stats) {
+    std::lock_guard lock(g_lightsMutex);
+    g_origDrawLights(desc, context, draws, count, view, layer, stats);
+}
+
 bool g_hooksActive = false;
 
 } // namespace
@@ -820,10 +832,12 @@ bool InstallObservationHooks() {
     auto* pEngineAddViews = reinterpret_cast<uint8_t*>(hEngine2) + et.addViewsSplitScreen.beginRva;
     auto* pCamBuilder = reinterpret_cast<uint8_t*>(hEngine2) + et.renderCameraBuilder.beginRva;
     auto* pClientAddViews = reinterpret_cast<uint8_t*>(hClient) + ct.addViewsToSceneSystem.beginRva;
+    auto* pDrawLights = reinterpret_cast<uint8_t*>(hClient) + ct.drawDeferredLights.beginRva;
 
     Logf("[Init] All signatures resolved cleanly:");
     Logf("  IDXGISwapChain::Present                         = %p", presentAddr);
     Logf("  client!loopmodegame::AddViewsToSceneSystem      = %p (RVA 0x%x)", pClientAddViews, ct.addViewsToSceneSystem.beginRva);
+    Logf("  client!CDeferredLightObjectDesc::DrawArray      = %p (RVA 0x%x)", pDrawLights, ct.drawDeferredLights.beginRva);
     Logf("  engine2!AddViewsToSceneSystemForSplitScreenSlot = %p (RVA 0x%x)", pEngineAddViews, et.addViewsSplitScreen.beginRva);
     Logf("  engine2!CRenderCameraBuilder                    = %p (RVA 0x%x)", pCamBuilder, et.renderCameraBuilder.beginRva);
 
@@ -835,6 +849,7 @@ bool InstallObservationHooks() {
     bool created =
         MH_CreateHook(presentAddr, reinterpret_cast<void*>(&HookPresent), reinterpret_cast<void**>(&g_origPresent)) == MH_OK &&
         MH_CreateHook(pClientAddViews, reinterpret_cast<void*>(&HookClientAddViews), reinterpret_cast<void**>(&g_origClientAddViews)) == MH_OK &&
+        MH_CreateHook(pDrawLights, reinterpret_cast<void*>(&HookDrawLights), reinterpret_cast<void**>(&g_origDrawLights)) == MH_OK &&
         MH_CreateHook(pEngineAddViews, reinterpret_cast<void*>(&HookEngineAddViewsSplit), reinterpret_cast<void**>(&g_origEngineAddViews)) == MH_OK &&
         MH_CreateHook(pCamBuilder, reinterpret_cast<void*>(&HookRenderCameraBuilder), reinterpret_cast<void**>(&g_origRenderCameraBuilder)) == MH_OK;
 

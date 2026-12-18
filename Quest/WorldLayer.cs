@@ -37,7 +37,7 @@ internal sealed unsafe class WorldLayer : IDisposable
     // The game's image is sRGB-encoded. DXGI_FORMAT_R8G8B8A8_UNORM_SRGB lets the compositor decode it.
     const long Srgb = 29;
 
-    struct Rendered { public ulong FrameId; public XrPose Left, Right; public XrFov Fov; }
+    struct Rendered { public ulong FrameId; public XrPose Left, Right; public (float X, float Y) Need; }
 
     readonly NativePoseBridge bridge;
     readonly EyePairs pairs;
@@ -105,6 +105,13 @@ internal sealed unsafe class WorldLayer : IDisposable
         return (x, y);
     }
 
+    // What the game rendered for it: the window shape decides the vertical field of view. See EyeView in the DLL.
+    internal static (float X, float Y) Fit((float X, float Y) need, int width, int height)
+    {
+        float x = Math.Max(need.X, need.Y * width / height);
+        return (x, x * height / width);
+    }
+
     // Sends both eye poses for the frame after next. That is when the pair the game starts now gets displayed:
     // Time still holds the display time of the previous frame while the app draws the next one.
     public void Publish(Look look)
@@ -119,15 +126,14 @@ internal sealed unsafe class WorldLayer : IDisposable
         uint count = 0;
         Check(locate(session, &info, &state, 2, &count, eyes), "xrLocateViews");
         if (count != 2 || (state.Flags & 3) != 3) return; // Orientation and position are valid.
-        var (x, y) = Cover([(eyes[0].Fov.Left, eyes[0].Fov.Right, eyes[0].Fov.Up, eyes[0].Fov.Down),
+        var need = Cover([(eyes[0].Fov.Left, eyes[0].Fov.Right, eyes[0].Fov.Up, eyes[0].Fov.Down),
             (eyes[1].Fov.Left, eyes[1].Fov.Right, eyes[1].Fov.Up, eyes[1].Fov.Down)]);
         ulong id = bridge.Publish(look.Camera(ToPose(eyes[0].Pose)), look.Camera(ToPose(eyes[1].Pose)),
-            2 * MathF.Atan(x) * 180 / MathF.PI, x / y);
+            need.X, need.Y);
         if (first == 0) first = id;
         history[id % 64] = new Rendered
         {
-            FrameId = id, Left = eyes[0].Pose, Right = eyes[1].Pose,
-            Fov = new XrFov { Left = -MathF.Atan(x), Right = MathF.Atan(x), Up = MathF.Atan(y), Down = -MathF.Atan(y) }
+            FrameId = id, Left = eyes[0].Pose, Right = eyes[1].Pose, Need = need
         };
     }
 
@@ -141,10 +147,12 @@ internal sealed unsafe class WorldLayer : IDisposable
         {
             if (pairs.Width != width || pairs.Height != height) CreateSwapchain();
             Copy(texture);
+            var (x, y) = Fit(rendered.Need, width, height);
+            var fov = new XrFov { Left = -MathF.Atan(x), Right = MathF.Atan(x), Up = MathF.Atan(y), Down = -MathF.Atan(y) };
             for (int i = 0; i < 2; i++)
                 views[i] = new XrProjectionView
                 {
-                    Type = 48, Pose = i == 0 ? rendered.Left : rendered.Right, Fov = rendered.Fov,
+                    Type = 48, Pose = i == 0 ? rendered.Left : rendered.Right, Fov = fov,
                     Swapchain = swapchain, Width = width, Height = height, ArrayIndex = (uint)i
                 };
             shown = id;

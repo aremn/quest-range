@@ -31,8 +31,8 @@ static_assert(sizeof(EyeSlot) == 24, "EyeSlot layout must match C#");
 struct PoseRingSlot {
     uint64_t frameId;
     int64_t qpcPublished;
-    float fovDeg; // Horizontal field of view of both eyes.
-    float aspect; // Tangent of the half width over tangent of the half height. Independent of the window shape.
+    float tanX; // Tangents of the half width and half height that both eyes need.
+    float tanY; // The game renders at least this much. The exact image follows the window shape.
     EyeSlot eyes[2];
 };
 static_assert(sizeof(PoseRingSlot) == 72, "PoseRingSlot layout must match C#");
