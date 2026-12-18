@@ -24,6 +24,11 @@ sealed class Stage : IDisposable
     HeroRig? rig;
     readonly Material steel = Lit(new Color(.82f, .85f, .9f)), brass = Lit(new Color(.8f, .6f, .25f)),
         leather = Lit(new Color(.28f, .17f, .1f));
+    readonly Sound impact = Sound.Generate(t => MathF.Exp(-35 * t) *
+        (.65f * MathF.Sin(2 * MathF.PI * (210 - 900 * t) * t) + .25f * MathF.Sin(8200 * t)), .13f);
+    readonly Sound release = Sound.Generate(t => MathF.Exp(-27 * t) *
+        MathF.Sin(2 * MathF.PI * (540 - 1700 * t) * t), .16f);
+    double contactUntil;
     readonly Bow bow = new();
     Vec3 arrowStart, arrowDirection;
     double releasedAt = double.NegativeInfinity;
@@ -267,6 +272,11 @@ sealed class Stage : IDisposable
         var right = Input.Controller(Handed.Right);
         var left = Input.Controller(Handed.Left);
         var head = Input.Head;
+        if (link.TakeContact() && state.Eye)
+        {
+            contactUntil = Time.Total + .1;
+            impact.Play(head.position + head.Forward * .65f, .5f);
+        }
         var current = state.Eye ? rigs.GetValueOrDefault(state.Hero) : null;
         if (current != rig)
         {
@@ -340,6 +350,15 @@ sealed class Stage : IDisposable
                 Move(Vec2.Zero);
                 return;
             }
+            if (Time.Total < contactUntil)
+            {
+                var center = head.position + head.Forward * 1.25f;
+                for (int i = 0; i < 4; i++)
+                {
+                    var diagonal = head.Right * ((i & 1) == 0 ? 1 : -1) + head.Up * (i < 2 ? 1 : -1);
+                    Lines.Add(center + diagonal * .012f, center + diagonal * .024f, Gold, .004f);
+                }
+            }
             if (state.Kind == Kind.Bow) AttackMeter(state.Attack, head);
             else if (state.Attack.Lock != "Free" || state.Attack.Result == "Range")
                 Text.Add(state.Attack.Label(Environment.TickCount64), Matrix.TRS(head.position + head.Forward * 1.15f - head.Up * .18f, facing, 1));
@@ -367,7 +386,7 @@ sealed class Stage : IDisposable
         rig?.Hands(left.pose, right.pose, head);
         if (eye && state.Kind == Kind.Blade)
         {
-            Melee(right, head, state.Attack);
+            Melee(right, head);
             pressed = right.trigger > .25f;
             return;
         }
@@ -439,6 +458,7 @@ sealed class Stage : IDisposable
                 link.Send(Bow.Shot(start, ray));
                 if (state.Attack.Lock == "Free" && state.Attack.Remaining(Environment.TickCount64) == 0)
                 {
+                    release.Play(l, .28f);
                     (arrowStart, arrowDirection, releasedAt) = (r, dir, Time.Total);
                     archer.Arrow(r, dir);
                 }
@@ -461,10 +481,10 @@ sealed class Stage : IDisposable
     internal void DrawBow(Controller left, Vec3? nock) => rigs[6].Bow(left.pose, nock, false);
 
     // The handle runs along -Z of the grip pose, out of the top of the fist. The edge points along +Y.
-    internal void DrawSword(Pose grip, Attack attack)
+    internal void DrawSword(Pose grip)
     {
         Matrix Part(float along, Vec3 size) => Matrix.TRS(grip.position + grip.Forward * along, grip.orientation, size);
-        bool struck = attack.Result == "Attack";
+        bool struck = Time.Total < contactUntil;
         steel[MatParamName.ColorTint] = struck ? new Color(.45f, 1.4f, 1.3f) : new Color(.84f, .87f, .92f);
         Mesh.Cube.Draw(brass, Part(-.11f, new Vec3(.038f, .038f, .032f)));
         Mesh.Cube.Draw(leather, Part(-.026f, new Vec3(.028f, .028f, .148f)));
@@ -474,11 +494,11 @@ sealed class Stage : IDisposable
 
     // Every frame of a fast swing sends the blade of the last frame and of this one, relative to
     // the eye in Dota units. The game strikes the first enemy the blade passes over within reach.
-    void Melee(Controller right, Pose head, Attack attack)
+    void Melee(Controller right, Pose head)
     {
         var grip = right.pose;
         if (rig != null) rig.Sword(grip);
-        else DrawSword(grip, attack);
+        else DrawSword(grip);
         var hilt = grip.position + grip.Forward * Blade.Grip;
         var tip = hilt + grip.Forward * Blade.Length;
         if (rig != null) tip = grip.ToMatrix().Transform(rig.Tip);

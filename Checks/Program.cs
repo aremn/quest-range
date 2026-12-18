@@ -200,7 +200,7 @@ static class Checks
                         updateMs += (Stopwatch.GetTimestamp() - t0) * 1000.0 / Stopwatch.Frequency;
                         updateCalls++;
                         if (!capture.Ready) return;
-                        if (current.Eye) stage.DrawSword(grip, current.Attack);
+                        if (current.Eye) stage.DrawSword(grip);
                         extra?.Invoke();
                     });
                     Thread.Sleep(5);
@@ -318,6 +318,26 @@ static class Checks
 
     static void TestBlade()
     {
+        foreach (int hz in new[] {72, 80, 90, 120})
+        {
+            var sweep = new Blade();
+            float x = 0;
+            bool Step(float change)
+            {
+                x += change;
+                return sweep.Step(Vec3.Zero, Vec3.Right * x, 1f / hz, out _, out _);
+            }
+            Step(0);
+            for (int i = 0; i < 12; i++) Step(4f / hz);
+            Step(0);
+            for (int i = 1; i <= hz; i++)
+            {
+                bool cut = Step(-4f / hz);
+                if (cut) break;
+            }
+            Check(sweep.Id == 2 && x <= (48f / hz) - .349f && x > (48f / hz) - .351f - 4f / hz,
+                $"{hz} Hz wide return after a one-frame pause");
+        }
         var blade = new Blade();
         float dt = 1 / 72f;
         var at = Vec3.Zero;
@@ -326,8 +346,10 @@ static class Checks
         Check(!Move(9) && !Move(.5f), "single tracking jump ignored");
         Check(!Move(9) && !Move(-9) && !Move(0), "tracking spike and return cannot start a cut");
         Check(!Move(5) && Move(5) && blade.Id == 1 && Move(5) && Move(2) && blade.Id == 1, "swing holds one id");
-        Check(!Move(.5f) && !Move(.2f) && !Move(5) && Move(5) && blade.Id == 2, "rest starts a new swing");
-        Check(!Move(-5) && Move(-5) && blade.Id == 3, "fast return cut without a rest frame");
+        for (int i = 0; i < 7; i++) Check(!Move(.2f), "rest ends the cut");
+        Check(!Move(5) && Move(5) && blade.Id == 2, "rest starts a new swing");
+        Check(!Move(-5) && !Move(-5) && blade.Id == 2, "short return does not strike");
+        Check(!Move(-5) && !Move(-5) && !Move(-5) && Move(-5) && blade.Id == 3, "wide return strikes once");
         Check(!Move(0) && !Move(0) && blade.Id == 3, "holding still cannot strike again");
         blade.Step(at, at, dt, out var lastHilt, out _);
         Check(Near(lastHilt, at), "previous blade reported for the sweep");

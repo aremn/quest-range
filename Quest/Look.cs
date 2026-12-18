@@ -181,7 +181,9 @@ sealed class Look
 sealed class Blade
 {
     public const float Length = .85f, Grip = .06f, Strike = 2.2f, Rest = 1f;
-    Vec3 hilt, tip, direction;
+    Vec3 hilt, tip, direction, startHilt, startTip;
+    float resting;
+    bool returning;
     bool has;
     int fast;
 
@@ -190,7 +192,8 @@ sealed class Blade
 
     public void Reset()
     {
-        has = false;
+        has = returning = false;
+        resting = 0;
         fast = 0;
         Active = false;
     }
@@ -207,20 +210,35 @@ sealed class Blade
         tip = newTip;
         has = true;
         if (!had) return false;
-        // A quick reversal can skip the slow frame between two cuts.
-        if ((Active || fast > 0) && speed >= Rest && Vec3.Dot(direction, delta.Normalized) < -.5f)
+        if (speed < Rest)
+        {
+            resting += dt;
+            if (resting >= .08f) returning = false;
+            Active = false;
+            fast = 0;
+            return false;
+        }
+        resting = 0;
+        if ((Active || fast > 0) && Vec3.Dot(direction, delta.Normalized) < -.5f)
         {
             Active = false;
             fast = 0;
         }
-        if (speed >= Rest) direction = delta.Normalized;
-        fast = speed >= Strike ? fast + 1 : 0;
-        if (!Active && fast >= 2)
+        direction = delta.Normalized;
+        if (Active) return true;
+        if (speed < Strike) { fast = 0; return false; }
+        if (fast++ == 0)
         {
-            Active = true;
-            Id++;
+            startHilt = lastHilt;
+            startTip = lastTip;
+            return false;
         }
-        else if (Active && speed < Rest) Active = false;
+        // Use net travel, not accumulated jitter. Include the wind-up in the first sweep.
+        if (returning && (tip - startTip).Magnitude < .35f) return false;
+        lastHilt = startHilt;
+        lastTip = startTip;
+        Active = returning = true;
+        Id++;
         return Active;
     }
 }

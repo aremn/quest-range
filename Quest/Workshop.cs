@@ -39,6 +39,8 @@ sealed class Workshop : IDisposable
     volatile State? state;
     volatile ushort version;
     long nextPing, lastReply;
+    int contact;
+    public bool TakeContact() => Interlocked.Exchange(ref contact, 0) != 0;
 
     public Workshop()
     {
@@ -128,6 +130,7 @@ sealed class Workshop : IDisposable
             if (type == "AINF") version = BinaryPrimitives.ReadUInt16BigEndian(header.AsSpan(4));
             if (type != "PRNT" || body.Length < 29) continue;
             string line = Encoding.UTF8.GetString(body, 28, body.Length - 28).TrimEnd('\0', '\r', '\n', ' ');
+            if (line == $"QUEST_HIT {nonce}") Interlocked.Exchange(ref contact, 1);
             if (Parse(line, nonce) is State s)
             {
                 Interlocked.Exchange(ref lastReply, clock.ElapsedMilliseconds);

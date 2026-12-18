@@ -287,5 +287,15 @@ function Activate()
     -- Picked without the mouse, so the player never leaves the headset.
     GameRules:GetGameModeEntity():SetCustomGameForceHero("npc_dota_hero_juggernaut")
     Convars:RegisterCommand("quest_range", input, "Quest Range local controller", 0)
+    -- A launch is not a hit. This arrives when the projectile or blade actually deals damage.
+    ListenToGameEvent("entity_hurt", function(e)
+        if not session or not view or not e.entindex_killed then return end
+        local hero = PlayerResource:GetSelectedHeroEntity(playerID)
+        if not hero or e.entindex_attacker ~= hero:entindex() then return end
+        local victim = EntIndexToHScript(e.entindex_killed)
+        if victim and victim:GetTeamNumber() ~= hero:GetTeamNumber() then
+            print("QUEST_HIT " .. session)
+        end
+    end, nil)
     print("QUEST_RANGE loaded")
 end

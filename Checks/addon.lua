@@ -48,6 +48,13 @@ local hero = {
     PerformAttack=function(_, target, _, _, _, _, useProjectile) hits = hits+1; struck = target; projectile = useProjectile end
 }
 local selected = hero
+local hurt
+function ListenToGameEvent(name, handler) assert(name == "entity_hurt"); hurt = handler end
+function hero:entindex() return 52 end
+function EntIndexToHScript(id)
+    if id == 52 then return hero end
+    if id == 77 then return { GetTeamNumber=function() return 3 end } end
+end
 local function addModifier(self, _, _, name) self.mod = name end
 local function removeModifier(self, name) assert(self.mod == name); self.mod = nil end
 hero.AddNewModifier, hero.RemoveModifierByName = addModifier, removeModifier
@@ -125,6 +132,11 @@ assert(printed:match("1500 1500 Free Attack 270$"), printed)
 shot()
 assert(printed:match("1500 1500 Free Early 270$"), printed)
 assert(hits == 1 and projectile == true)
+hurt({entindex_attacker=77, entindex_killed=52})
+hurt({entindex_attacker=52, entindex_killed=52})
+assert(printed:match("Free Early 270$"), "no feedback for incoming or self damage")
+hurt({entindex_attacker=52, entindex_killed=77})
+assert(printed == "QUEST_HIT 6", "damage confirms arrow contact")
 cmd(nil, "rapid")
 shot()
 time=1.2
