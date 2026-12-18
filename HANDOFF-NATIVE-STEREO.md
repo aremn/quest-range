@@ -121,11 +121,21 @@ Quest.exe: OpenSharedResource1 → копия в свой XrSwapchain →
   - В живом тесте (`+engine_no_focus_sleep 0`, 90 Гц продюсер, 600 кадров): Dota работала ~170 FPS (`dt_ms p50 = 5,85 мс, p95 = 9,09 мс`), **`pose → Present` p50 = 8,74–9,58 мс, p95 = 15,5–16,6 мс** (включая ~5,5 мс шаг `Thread.Sleep(11)` тестового продюсера; чистое время внутри движка ~3,5–5,8 мс), без сбоев и с чистым возвратом на штатную камеру.
   - Все тесты зелёные: C++ `qr_resolver_test` (18/18), C# `Checks` (67/67), Panorama `bun test` (95 assertions).
 
-## Следующий шаг — Этап 3 (два вида одного тика симуляции)
+- **Этап 3 · ЗАКРЫТ И ПОДТВЕРЖДЁН ВЖИВУЮ** (`Native/src/hooks_observe.cpp`, `Quest/NativePoseBridge.cs`, `Checks --stage3-live`, `out/stage3-stereo/`):
+  - **Механика:** в `HookEngineAddViewsSplit` при `pose.eyeMode == 2` вызываем `g_origEngineAddViews(worldSession, splitParams)` **дважды на одном simulation tick** (`t` идентичен до мс): View 1 = Left Eye (`-IPD/2 * right`), View 2 = Right Eye (`+IPD/2 * right`), затем восстанавливаем центральную позу.
+  - **Живой DX11 Render Graph (`out/stage3-stereo/rendergraph_stereo.log`, 145 вызовов):** подтверждены **2 полных независимых 3D-прохода** (GBuffer MRT `n=3` → FoW/SSAO → Deferred HDR → Bloom → Translucent → `output_color_back_buffer`) последовательно ДО Panorama UI (Panorama рендерится 1 раз в конце).
+  - **Захват per-eye без HUD:** `HookOMSetRenderTargets` (после `g_origOMSetRT`!) ловит выход из `output_color_back_buffer` (без DSV) для View 1 и View 2 и делает GPU `CopyResource` в отдельные `DXGI_FORMAT_R8G8B8A8_UNORM` текстуры (`g_eyeColorTex[0..1]`) + `g_eyeDepthTex[0..1]`.
+  - **Количественная верификация на живом кадре (`out/stage3-stereo/left.bmp`, `right.bmp`, `anaglyph_red_cyan.png`, реальный IPD 64 мм = 5,6 Dota units):**
+    - Near FG (флаг/флагшток, ~2,4 м): `dx = -15 px, dy = 0 px` (теория `f*IPD/Z ≈ 14,8 px`!)
+    - Near-Mid (ступени/куст, ~2,8 м): `dx = -13 px, dy = 0 px`
+    - Midground (фонтан Radiant, ~18 м): `dx = -2 px, dy = 0 px`
+    - Far BG (горизонт/вода): `dx = -1 px, dy = 0 px`
+    - Явное различие окклюзии (синий факел за флагом перекрыт в левом глазу и открыт в правом), `dy = 0 px` на всех слоях, **0 HUD**, **170 FPS (`dt_ms p50 = 5,89 мс, p95 = 8,58 мс`)** на RTX 4060, 0 крашей.
 
-На базе живого DX11 графа (`qr_rendergraph.log`) тестируем самый чистый путь:
-- В `HookEngineAddViewsSplit` при активном `kFlagStereoRequested` (или `eyeMode == 2`) прогнать **2 вида на одном тике** (левый глаз `-IPD/2` и правый глаз `+IPD/2` относительно центра, сначала с проверкой гипотезы 1 — два viewport'а бок-о-бок / или гипотезы 2/3 — два полных вызова `AddViewsToSceneSystemForSplitScreenSlot` с копией `output_color_back_buffer` + `output_depth_back_buffer` в две отдельные D3D11-текстуры до Panorama UI!).
-- Сразу на тесте с живым кадром сохранить `left.png` и `right.png` в `out/stage3-stereo/` и проверить критерий из `SOURCE2-VR.md`: разный параллакс на ближних/дальних объектах, разное перекрытие, идентичный тик симуляции.
+## Следующий шаг — Этап 4 (асимметричный OpenXR FOV) и Этап 5 (Zero-Copy Shared D3D11 + OpenXR Layer)
+
+- **Этап 4:** пробросить реальные OpenXR тангенсы (`tanLeft/Right/Up/Down`) и позы обоих глаз из `Quest.exe` (`xrLocateViews`) через `EyeSlot` в `HookRenderCameraBuilder` (`0x251730`), сконвертировать в `subrectLeft/Bottom/Right/Top` (off-center NDC frustum `+0x170..+0x17c`) и проверить, что culling/тени/частицы совпадают.
+- **Этап 5:** создать `g_eyeColorTex[0..1]` с `D3D11_RESOURCE_MISC_SHARED_NTHANDLE | D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX` (или `ID3D11Fence`), передать в `Quest.exe`, открыть через `ID3D11Device1::OpenSharedResource1`, скопировать в собственный `XrSwapchain` и подать `XrCompositionLayerProjection` через `Backend.OpenXR.AddCompositionLayer(..., sortOrder: -1)` под 3D-руками StereoKit (с alpha clear).
 
 ---
 

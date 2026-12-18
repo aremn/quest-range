@@ -73,13 +73,254 @@ uint32_t g_lastSwapW = 0;
 uint32_t g_lastSwapH = 0;
 uint32_t g_lastSwapFmt = 0;
 
-// Stage 2: Shared-memory OpenXR pose consumer & pose->Present latency tracker.
+// Stage 2/3: Shared-memory OpenXR pose consumer, stereo submission & pose->Present latency tracker.
 qr::PoseRingConsumer g_poseConsumer;
 std::atomic<uint64_t> g_pendingFrameId{0};
 std::atomic<int64_t> g_pendingQpcPublished{0};
-std::atomic<bool> g_monoOverrideActive{false};
+std::atomic<uint32_t> g_activeNativeMode{qr::kModeObserve};
 std::vector<double> g_poseToPresentMs;
 std::atomic<uint64_t> g_overrideApplyCount{0};
+
+// Stage 3: Dual-eye capture state (captures Left Eye right before View 2 GBuffer, Right Eye right before Panorama UI).
+std::atomic<bool> g_stereoFrameQueued{false};
+std::atomic<int> g_stereoPassStage{0}; // 0=idle, 1=view1_in_progress, 2=view1_wrote_bb, 3=view2_in_progress, 4=view2_wrote_bb, 5=both_captured
+std::atomic<bool> g_dumpStereoPairOnce{false};
+std::atomic<bool> g_stereoDumpDone{false};
+std::wstring g_stereoOutDir;
+
+ID3D11Device* g_d3dDevice = nullptr;
+ID3D11Texture2D* g_lastWorldColorTex = nullptr;
+ID3D11Texture2D* g_eyeColorTex[2] = {nullptr, nullptr};
+ID3D11Texture2D* g_eyeDepthTex[2] = {nullptr, nullptr};
+ID3D11Texture2D* g_lastMainDepthTex = nullptr;
+uint32_t g_eyeTexW = 0;
+uint32_t g_eyeTexH = 0;
+DXGI_FORMAT g_eyeColorFmt = DXGI_FORMAT_UNKNOWN;
+DXGI_FORMAT g_eyeDepthFmt = DXGI_FORMAT_UNKNOWN;
+std::atomic<uint64_t> g_stereoSubmitCount{0};
+std::atomic<uint64_t> g_stereoPairsCaptured{0};
+std::atomic<uint64_t> g_stereoSingleViewFallbacks{0};
+std::atomic<bool> g_stereoGraphArmed{false};
+std::wstring g_stereoGraphLogPath;
+std::wstring g_stereoLeftBmpPath;
+std::wstring g_stereoRightBmpPath;
+
+bool IsTexUnnamedFullSize(ID3D11View* view, ID3D11Texture2D** outTex, uint32_t expectedW, uint32_t expectedH) {
+    if (!view || expectedW == 0 || expectedH == 0) return false;
+    ID3D11Resource* res = nullptr;
+    view->GetResource(&res);
+    if (!res) return false;
+
+    char dbgName[256] = {};
+    UINT nameSz = sizeof(dbgName) - 1;
+    HRESULT hr = res->GetPrivateData(kDebugObjectNameGuid, &nameSz, dbgName);
+    bool hasName = (hr == DXGI_ERROR_MORE_DATA) || (SUCCEEDED(hr) && nameSz > 0 && dbgName[0] != '\0');
+    if (hasName) {
+        res->Release();
+        return false;
+    }
+
+    ID3D11Texture2D* tex = nullptr;
+    bool ok = false;
+    if (SUCCEEDED(res->QueryInterface(__uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&tex))) && tex) {
+        D3D11_TEXTURE2D_DESC d{};
+        tex->GetDesc(&d);
+        if (d.Width == expectedW && d.Height == expectedH && d.ArraySize == 1) {
+            ok = true;
+            if (outTex) {
+                *outTex = tex;
+                tex = nullptr; // transfer ref
+            }
+        }
+        if (tex) tex->Release();
+    }
+    res->Release();
+    return ok;
+}
+
+bool IsTexFullSize(ID3D11View* view, uint32_t expectedW, uint32_t expectedH) {
+    if (!view || expectedW == 0 || expectedH == 0) return false;
+    ID3D11Resource* res = nullptr;
+    view->GetResource(&res);
+    if (!res) return false;
+    ID3D11Texture2D* tex = nullptr;
+    bool ok = false;
+    if (SUCCEEDED(res->QueryInterface(__uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&tex))) && tex) {
+        D3D11_TEXTURE2D_DESC d{};
+        tex->GetDesc(&d);
+        ok = (d.Width == expectedW && d.Height == expectedH);
+        tex->Release();
+    }
+    res->Release();
+    return ok;
+}
+
+ID3D11Texture2D* GetViewTexture2D(ID3D11View* view) {
+    if (!view) return nullptr;
+    ID3D11Resource* res = nullptr;
+    view->GetResource(&res);
+    if (!res) return nullptr;
+    ID3D11Texture2D* tex = nullptr;
+    res->QueryInterface(__uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&tex));
+    res->Release();
+    return tex;
+}
+
+void EnsureEyeTextures(ID3D11Device* dev, ID3D11Texture2D* colorSrc, ID3D11Texture2D* depthSrc);
+void SaveTextureToBmp(ID3D11Device* dev, ID3D11DeviceContext* ctx, ID3D11Texture2D* src, const std::wstring& path);
+
+void CaptureEyeSnapshot(ID3D11DeviceContext* ctx, int eyeIndex) {
+    if (!ctx || !g_d3dDevice || !g_lastWorldColorTex || eyeIndex < 0 || eyeIndex > 1) return;
+    EnsureEyeTextures(g_d3dDevice, g_lastWorldColorTex, g_lastMainDepthTex);
+    if (g_eyeColorTex[eyeIndex]) {
+        ctx->CopyResource(g_eyeColorTex[eyeIndex], g_lastWorldColorTex);
+    }
+    if (g_eyeDepthTex[eyeIndex] && g_lastMainDepthTex) {
+        ctx->CopyResource(g_eyeDepthTex[eyeIndex], g_lastMainDepthTex);
+    }
+    if (eyeIndex == 1) {
+        uint64_t pairs = g_stereoPairsCaptured.fetch_add(1, std::memory_order_relaxed) + 1;
+        if (pairs == 1 || (pairs % 120) == 0) {
+            qr::Logf("[Stage3] Captured stereo eye pair #%llu (%ux%u colorFmt=%u depthFmt=%u)",
+                static_cast<unsigned long long>(pairs), g_eyeTexW, g_eyeTexH,
+                static_cast<unsigned>(g_eyeColorFmt), static_cast<unsigned>(g_eyeDepthFmt));
+        }
+        if (g_dumpStereoPairOnce.load(std::memory_order_relaxed) && !g_stereoDumpDone.exchange(true)) {
+            SaveTextureToBmp(g_d3dDevice, ctx, g_eyeColorTex[0], g_stereoLeftBmpPath);
+            SaveTextureToBmp(g_d3dDevice, ctx, g_eyeColorTex[1], g_stereoRightBmpPath);
+            qr::Logf("[Stage3] Dumped stereo pair BMPs (left & right) at pair #%llu", static_cast<unsigned long long>(pairs));
+        }
+    }
+}
+
+void EnsureEyeTextures(ID3D11Device* dev, ID3D11Texture2D* colorSrc, ID3D11Texture2D* depthSrc) {
+    if (!dev || !colorSrc) return;
+    D3D11_TEXTURE2D_DESC cd{};
+    colorSrc->GetDesc(&cd);
+    if (g_eyeColorTex[0] && g_eyeTexW == cd.Width && g_eyeTexH == cd.Height && g_eyeColorFmt == cd.Format) {
+        if (depthSrc && !g_eyeDepthTex[0]) {
+            D3D11_TEXTURE2D_DESC dd{};
+            depthSrc->GetDesc(&dd);
+            dd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+            dd.MiscFlags = 0;
+            dd.Usage = D3D11_USAGE_DEFAULT;
+            dd.CPUAccessFlags = 0;
+            dev->CreateTexture2D(&dd, nullptr, &g_eyeDepthTex[0]);
+            dev->CreateTexture2D(&dd, nullptr, &g_eyeDepthTex[1]);
+            g_eyeDepthFmt = dd.Format;
+        }
+        return;
+    }
+    for (int i = 0; i < 2; ++i) {
+        if (g_eyeColorTex[i]) { g_eyeColorTex[i]->Release(); g_eyeColorTex[i] = nullptr; }
+        if (g_eyeDepthTex[i]) { g_eyeDepthTex[i]->Release(); g_eyeDepthTex[i] = nullptr; }
+    }
+    D3D11_TEXTURE2D_DESC eyeDesc = cd;
+    if (eyeDesc.Format == DXGI_FORMAT_R8G8B8A8_TYPELESS) {
+        eyeDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    }
+    eyeDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+    eyeDesc.MiscFlags = 0;
+    eyeDesc.Usage = D3D11_USAGE_DEFAULT;
+    eyeDesc.CPUAccessFlags = 0;
+    if (SUCCEEDED(dev->CreateTexture2D(&eyeDesc, nullptr, &g_eyeColorTex[0])) &&
+        SUCCEEDED(dev->CreateTexture2D(&eyeDesc, nullptr, &g_eyeColorTex[1]))) {
+        g_eyeTexW = cd.Width;
+        g_eyeTexH = cd.Height;
+        g_eyeColorFmt = eyeDesc.Format;
+        qr::Logf("[Stage3] Allocated per-eye D3D11 textures %ux%u fmt=%u", g_eyeTexW, g_eyeTexH, static_cast<unsigned>(g_eyeColorFmt));
+    }
+    if (depthSrc) {
+        D3D11_TEXTURE2D_DESC dd{};
+        depthSrc->GetDesc(&dd);
+        dd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        dd.MiscFlags = 0;
+        dd.Usage = D3D11_USAGE_DEFAULT;
+        dd.CPUAccessFlags = 0;
+        dev->CreateTexture2D(&dd, nullptr, &g_eyeDepthTex[0]);
+        dev->CreateTexture2D(&dd, nullptr, &g_eyeDepthTex[1]);
+        g_eyeDepthFmt = dd.Format;
+    }
+}
+
+void SaveTextureToBmp(ID3D11Device* dev, ID3D11DeviceContext* ctx, ID3D11Texture2D* src, const std::wstring& path) {
+    if (!dev || !ctx || !src) return;
+    D3D11_TEXTURE2D_DESC d{};
+    src->GetDesc(&d);
+    D3D11_TEXTURE2D_DESC sd = d;
+    if (sd.Format == DXGI_FORMAT_R8G8B8A8_TYPELESS) {
+        sd.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    }
+    sd.Usage = D3D11_USAGE_STAGING;
+    sd.BindFlags = 0;
+    sd.MiscFlags = 0;
+    sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+
+    ID3D11Texture2D* staging = nullptr;
+    if (FAILED(dev->CreateTexture2D(&sd, nullptr, &staging)) || !staging) return;
+    ctx->CopyResource(staging, src);
+
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    if (SUCCEEDED(ctx->Map(staging, 0, D3D11_MAP_READ, 0, &mapped))) {
+        const uint32_t w = d.Width, h = d.Height;
+        const uint32_t rowBytes = w * 3;
+        const uint32_t padRow = (rowBytes + 3u) & ~3u;
+        const uint32_t imgSize = padRow * h;
+        const uint32_t fileSize = 54u + imgSize;
+
+        uint8_t hdr[54] = {};
+        hdr[0] = 'B'; hdr[1] = 'M';
+        std::memcpy(hdr + 2, &fileSize, 4);
+        uint32_t offBits = 54;
+        std::memcpy(hdr + 10, &offBits, 4);
+        uint32_t biSize = 40;
+        std::memcpy(hdr + 14, &biSize, 4);
+        int32_t biW = static_cast<int32_t>(w);
+        int32_t biH = -static_cast<int32_t>(h); // top-down
+        std::memcpy(hdr + 18, &biW, 4);
+        std::memcpy(hdr + 22, &biH, 4);
+        uint16_t planes = 1, bpp = 24;
+        std::memcpy(hdr + 26, &planes, 2);
+        std::memcpy(hdr + 28, &bpp, 2);
+        std::memcpy(hdr + 34, &imgSize, 4);
+
+        bool isBgra = (d.Format == DXGI_FORMAT_B8G8R8A8_UNORM || d.Format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB || d.Format == DXGI_FORMAT_B8G8R8A8_TYPELESS);
+        std::vector<uint8_t> row(padRow, 0);
+        FILE* f = _wfsopen(path.c_str(), L"wb", _SH_DENYNO);
+        uint64_t nonZero = 0;
+        if (f) {
+            std::fwrite(hdr, 1, sizeof(hdr), f);
+            const auto* base = static_cast<const uint8_t*>(mapped.pData);
+            for (uint32_t y = 0; y < h; ++y) {
+                const uint8_t* s = base + static_cast<size_t>(y) * mapped.RowPitch;
+                for (uint32_t x = 0; x < w; ++x) {
+                    uint8_t c0, c1, c2;
+                    if (isBgra) {
+                        c0 = s[x * 4 + 0];
+                        c1 = s[x * 4 + 1];
+                        c2 = s[x * 4 + 2];
+                    } else {
+                        c0 = s[x * 4 + 2];
+                        c1 = s[x * 4 + 1];
+                        c2 = s[x * 4 + 0];
+                    }
+                    row[x * 3 + 0] = c0;
+                    row[x * 3 + 1] = c1;
+                    row[x * 3 + 2] = c2;
+                    if ((c0 | c1 | c2) != 0) ++nonZero;
+                }
+                std::fwrite(row.data(), 1, padRow, f);
+            }
+            std::fclose(f);
+            qr::Logf("[Stage3] Saved BMP %ux%u (fmt=%u mips=%u msaa=%u bind=0x%x misc=0x%x nonZero=%llu/%llu)",
+                w, h, static_cast<unsigned>(d.Format), d.MipLevels, d.SampleDesc.Count,
+                d.BindFlags, d.MiscFlags, static_cast<unsigned long long>(nonZero),
+                static_cast<unsigned long long>(w) * h);
+        }
+        ctx->Unmap(staging, 0);
+    }
+    staging->Release();
+}
 
 // Stage 1: Lightweight 1-frame live DX11 render-graph capture (replaces RenderDoc when Dota+RenderDoc conflicts).
 std::atomic<bool> g_dx11GraphHooksInstalled{false};
@@ -167,7 +408,62 @@ void __stdcall HookOMSetRenderTargets(
         }
         RecordGraphLine(std::move(line));
     }
+
+    // Call original OMSetRenderTargets FIRST so the previous RT (g_lastWorldColorTex) is cleanly unbound before CopyResource!
     g_origOMSetRT(ctx, numViews, rtvs, dsv);
+
+    // Stage 3: Per-eye GPU snapshot state machine (runs only while stereo mode is active).
+    if (g_activeNativeMode.load(std::memory_order_relaxed) == qr::kModeStereo && g_d3dDevice) {
+        int st = g_stereoPassStage.load(std::memory_order_relaxed);
+        const uint32_t sw = g_lastSwapW;
+        const uint32_t sh = g_lastSwapH;
+        if (st == 0 || st == 25) {
+            // Detect start of World View GBuffer MRT (3 full-res RTs + full-res DSV).
+            if (numViews == 3 && rtvs && rtvs[0] && dsv && IsTexFullSize(rtvs[0], sw, sh)) {
+                ID3D11Texture2D* dtex = GetViewTexture2D(dsv);
+                if (dtex) {
+                    if (g_lastMainDepthTex) g_lastMainDepthTex->Release();
+                    g_lastMainDepthTex = dtex;
+                }
+                g_stereoPassStage.store(st == 0 ? 1 : 3, std::memory_order_relaxed);
+            }
+        } else if (st == 1 || st == 3) {
+            // Detect World View writing final tonemapped HUD-free color to unnamed full-res output_color_back_buffer.
+            if (numViews == 1 && rtvs && rtvs[0] && dsv == nullptr) {
+                ID3D11Texture2D* wtex = nullptr;
+                if (IsTexUnnamedFullSize(rtvs[0], &wtex, sw, sh)) {
+                    if (g_lastWorldColorTex) g_lastWorldColorTex->Release();
+                    g_lastWorldColorTex = wtex;
+                    g_stereoPassStage.store(st == 1 ? 2 : 4, std::memory_order_relaxed);
+                }
+            }
+        } else if (st == 2 || st == 4) {
+            // Stay in stage 2/4 only while the current world view continues binding g_lastWorldColorTex without DSV.
+            // As soon as ANY other RT binds OR DSV attaches (Panorama UI / debug overlay pass), snapshot the HUD-free eye!
+            ID3D11Texture2D* curRt0 = (numViews >= 1 && rtvs && rtvs[0]) ? GetViewTexture2D(rtvs[0]) : nullptr;
+            bool stillWorldColor = (curRt0 != nullptr && curRt0 == g_lastWorldColorTex && dsv == nullptr);
+            if (curRt0) curRt0->Release();
+
+            if (!stillWorldColor) {
+                if (st == 2) {
+                    CaptureEyeSnapshot(ctx, 0);
+                    if (numViews == 3 && rtvs && rtvs[0] && dsv && IsTexFullSize(rtvs[0], sw, sh)) {
+                        ID3D11Texture2D* dtex = GetViewTexture2D(dsv);
+                        if (dtex) {
+                            if (g_lastMainDepthTex) g_lastMainDepthTex->Release();
+                            g_lastMainDepthTex = dtex;
+                        }
+                        g_stereoPassStage.store(3, std::memory_order_relaxed);
+                    } else {
+                        g_stereoPassStage.store(25, std::memory_order_relaxed);
+                    }
+                } else {
+                    CaptureEyeSnapshot(ctx, 1);
+                    g_stereoPassStage.store(5, std::memory_order_relaxed);
+                }
+            }
+        }
+    }
 }
 
 void __stdcall HookOMSetRenderTargetsAndUAVs(
@@ -292,6 +588,30 @@ HRESULT __stdcall HookPresent(IDXGISwapChain* swapChain, UINT syncInterval, UINT
 
     if (n == 1) {
         InstallDx11ContextGraphHooksOnce(swapChain);
+        if (!g_d3dDevice && swapChain) {
+            swapChain->GetDevice(__uuidof(ID3D11Device), reinterpret_cast<void**>(&g_d3dDevice));
+        }
+    }
+
+    // Stage 3: Finalize Right Eye if Panorama didn't bind another RT before Present, and reset pass stage for next frame.
+    if (g_activeNativeMode.load(std::memory_order_relaxed) == qr::kModeStereo) {
+        int st = g_stereoPassStage.exchange(0, std::memory_order_acq_rel);
+        if (st == 4 && g_d3dDevice) {
+            ID3D11DeviceContext* ctx = nullptr;
+            g_d3dDevice->GetImmediateContext(&ctx);
+            if (ctx) {
+                CaptureEyeSnapshot(ctx, 1);
+                ctx->Release();
+            }
+        } else if (st == 2 || st == 25) {
+            uint64_t fb = g_stereoSingleViewFallbacks.fetch_add(1, std::memory_order_relaxed) + 1;
+            if (fb <= 5 || (fb % 120) == 0) {
+                qr::Logf("[Stage3] Note: Present reached at stage=%d (only 1 GPU world view observed, count=%llu)",
+                    st, static_cast<unsigned long long>(fb));
+            }
+        }
+    } else {
+        g_stereoPassStage.store(0, std::memory_order_relaxed);
     }
 
     // Advance 1-frame live DX11 render-graph capture state machine cleanly on Present boundaries.
@@ -337,7 +657,7 @@ HRESULT __stdcall HookPresent(IDXGISwapChain* swapChain, UINT syncInterval, UINT
                 g_poseToPresentMs.clear();
             }
             g_poseConsumer.WriteTelemetry(fid, deltaUs, p50Us, p95Us, static_cast<uint32_t>(n),
-                g_monoOverrideActive.load(std::memory_order_relaxed) ? qr::kModeMonoOverride : qr::kModeObserve);
+                static_cast<qr::NativeActiveMode>(g_activeNativeMode.load(std::memory_order_relaxed)));
         } else if ((n % 30) == 0) {
             g_poseConsumer.WriteTelemetry(fid, 0, 0, 0, static_cast<uint32_t>(n), qr::kModeObserve);
         }
@@ -410,32 +730,72 @@ void SafeDumpSplitParams(uint64_t callNum, const void* splitParams, const char* 
     }
 }
 
-bool SafeApplyMonoPose(void* splitParams, const qr::PoseRingSlot& pose) {
+struct SavedViewSetup {
+    float origin[3];
+    float angles[3];
+    float cullOrigin[3];
+    float cullAngles[3];
+    float fov;
+    bool valid;
+};
+
+SavedViewSetup SafeSaveViewSetup(const void* splitParams) {
+    SavedViewSetup s{};
     __try {
         const auto* words = reinterpret_cast<const uint64_t*>(splitParams);
-        auto* viewSetup = reinterpret_cast<uint8_t*>(words[4]);
-        if (!viewSetup) return false;
+        const auto* vs = reinterpret_cast<const uint8_t*>(words[4]);
+        if (!vs) return s;
+        std::memcpy(s.origin, vs + 0x4a0, 12);
+        std::memcpy(s.angles, vs + 0x4b8, 12);
+        std::memcpy(s.cullOrigin, vs + 0x554, 12);
+        std::memcpy(s.cullAngles, vs + 0x560, 12);
+        std::memcpy(&s.fov, vs + 0x498, 4);
+        s.valid = true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        s.valid = false;
+    }
+    return s;
+}
 
-        // Apply 6DoF head translation relative to hero eye anchor (origin at +0x4a0 and secondary cull origin at +0x554).
-        float orig[3] = {};
-        std::memcpy(orig, viewSetup + 0x4a0, 12);
-        orig[0] += pose.headOffsetDota[0];
-        orig[1] += pose.headOffsetDota[1];
-        orig[2] += pose.headOffsetDota[2];
-        std::memcpy(viewSetup + 0x4a0, orig, 12);
-        std::memcpy(viewSetup + 0x554, orig, 12);
+bool SafeApplyEyeToViewSetup(void* splitParams, const SavedViewSetup& base,
+    const float headOff[3], const float eyeOff[3], const float ang[3], float fovDeg) {
+    __try {
+        const auto* words = reinterpret_cast<const uint64_t*>(splitParams);
+        auto* vs = reinterpret_cast<uint8_t*>(words[4]);
+        if (!vs) return false;
 
-        // Apply direct OpenXR QAngle (pitch, yaw, roll) to both main camera (+0x4b8) and cull camera (+0x560).
-        float ang[3] = {pose.centerPitchDeg, pose.centerYawDeg, pose.centerRollDeg};
-        std::memcpy(viewSetup + 0x4b8, ang, 12);
-        std::memcpy(viewSetup + 0x560, ang, 12);
-
-        if (pose.centerFovDeg > 20.0f && pose.centerFovDeg < 150.0f) {
-            std::memcpy(viewSetup + 0x498, &pose.centerFovDeg, 4);
+        float orig[3] = {
+            base.origin[0] + headOff[0] + eyeOff[0],
+            base.origin[1] + headOff[1] + eyeOff[1],
+            base.origin[2] + headOff[2] + eyeOff[2]
+        };
+        std::memcpy(vs + 0x4a0, orig, 12);
+        std::memcpy(vs + 0x554, orig, 12);
+        std::memcpy(vs + 0x4b8, ang, 12);
+        std::memcpy(vs + 0x560, ang, 12);
+        if (fovDeg > 20.0f && fovDeg < 150.0f) {
+            std::memcpy(vs + 0x498, &fovDeg, 4);
+        } else {
+            std::memcpy(vs + 0x498, &base.fov, 4);
         }
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
+    }
+}
+
+void SafeRestoreViewSetup(void* splitParams, const SavedViewSetup& base) {
+    if (!base.valid) return;
+    __try {
+        const auto* words = reinterpret_cast<const uint64_t*>(splitParams);
+        auto* vs = reinterpret_cast<uint8_t*>(words[4]);
+        if (!vs) return;
+        std::memcpy(vs + 0x4a0, base.origin, 12);
+        std::memcpy(vs + 0x4b8, base.angles, 12);
+        std::memcpy(vs + 0x554, base.cullOrigin, 12);
+        std::memcpy(vs + 0x560, base.cullAngles, 12);
+        std::memcpy(vs + 0x498, &base.fov, 4);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
     }
 }
 
@@ -446,25 +806,64 @@ float g_lastLoggedYaw = -9999.0f;
 void __fastcall HookEngineAddViewsSplit(void* worldSession, void* splitParams) {
     uint64_t n = g_engineAddViewsCount.fetch_add(1, std::memory_order_relaxed) + 1;
 
-    // Stage 2: Check shared memory for an active OpenXR pose (only overrides if Quest.exe / Stage 2 producer is live).
-    bool appliedOverride = false;
+    // Stage 2/3: Check shared memory for an active OpenXR pose (mono or dual-eye stereo on the SAME tick).
     if (splitParams) {
         LARGE_INTEGER now{};
         QueryPerformanceCounter(&now);
         qr::PoseRingSlot pose{};
         if (g_poseConsumer.TryReadLatest(pose, now.QuadPart, g_qpcFreq.QuadPart)) {
-            if (SafeApplyMonoPose(splitParams, pose)) {
-                appliedOverride = true;
-                g_monoOverrideActive.store(true, std::memory_order_relaxed);
+            SavedViewSetup base = SafeSaveViewSetup(splitParams);
+            if (base.valid && pose.eyeMode == 2) {
+                // Stage 3: Same-tick dual-eye submission (View 1 = Left Eye, View 2 = Right Eye).
+                g_activeNativeMode.store(qr::kModeStereo, std::memory_order_relaxed);
                 g_pendingFrameId.store(pose.frameId, std::memory_order_relaxed);
                 g_pendingQpcPublished.store(pose.qpcPublished, std::memory_order_release);
-                uint64_t ov = g_overrideApplyCount.fetch_add(1, std::memory_order_relaxed) + 1;
-                if (ov <= 5 || (ov % 120) == 0) {
-                    SafeDumpSplitParams(n, splitParams, ":Stage2Override");
+                uint64_t sc = g_stereoSubmitCount.fetch_add(1, std::memory_order_relaxed) + 1;
+
+                // Arm 1-frame stereo DX11 render-graph + BMP pair dump once settled into stereo.
+                if (sc == 30 && !g_stereoGraphArmed.exchange(true)) {
+                    g_graphLogPath = g_stereoGraphLogPath;
+                    g_graphCaptureState.store(1, std::memory_order_release);
+                    g_dumpStereoPairOnce.store(true, std::memory_order_release);
+                }
+
+                // Call 1: Left Eye
+                SafeApplyEyeToViewSetup(splitParams, base, pose.headOffsetDota, pose.eyes[0].offsetDota, pose.eyes[0].anglesDeg, pose.centerFovDeg);
+                if (sc <= 3 || (sc % 120) == 0) {
+                    SafeDumpSplitParams(n, splitParams, ":Stage3Left");
+                }
+                g_origEngineAddViews(worldSession, splitParams);
+
+                // Call 2: Right Eye (exact same simulation tick, worldSession, and frameTime!)
+                SafeApplyEyeToViewSetup(splitParams, base, pose.headOffsetDota, pose.eyes[1].offsetDota, pose.eyes[1].anglesDeg, pose.centerFovDeg);
+                if (sc <= 3 || (sc % 120) == 0) {
+                    SafeDumpSplitParams(n, splitParams, ":Stage3Right");
+                }
+                g_origEngineAddViews(worldSession, splitParams);
+
+                // Restore center pose for any post-view HUD projection.
+                float zeroOff[3] = {0.0f, 0.0f, 0.0f};
+                float centerAng[3] = {pose.centerPitchDeg, pose.centerYawDeg, pose.centerRollDeg};
+                SafeApplyEyeToViewSetup(splitParams, base, pose.headOffsetDota, zeroOff, centerAng, pose.centerFovDeg);
+                return;
+            } else if (base.valid) {
+                // Stage 2: Mono center pose override.
+                float zeroOff[3] = {0.0f, 0.0f, 0.0f};
+                float centerAng[3] = {pose.centerPitchDeg, pose.centerYawDeg, pose.centerRollDeg};
+                if (SafeApplyEyeToViewSetup(splitParams, base, pose.headOffsetDota, zeroOff, centerAng, pose.centerFovDeg)) {
+                    g_activeNativeMode.store(qr::kModeMonoOverride, std::memory_order_relaxed);
+                    g_pendingFrameId.store(pose.frameId, std::memory_order_relaxed);
+                    g_pendingQpcPublished.store(pose.qpcPublished, std::memory_order_release);
+                    uint64_t ov = g_overrideApplyCount.fetch_add(1, std::memory_order_relaxed) + 1;
+                    if (ov <= 5 || (ov % 120) == 0) {
+                        SafeDumpSplitParams(n, splitParams, ":Stage2Override");
+                    }
+                    g_origEngineAddViews(worldSession, splitParams);
+                    return;
                 }
             }
         } else {
-            g_monoOverrideActive.store(false, std::memory_order_relaxed);
+            g_activeNativeMode.store(qr::kModeObserve, std::memory_order_relaxed);
         }
     }
 
@@ -481,7 +880,7 @@ void __fastcall HookEngineAddViewsSplit(void* worldSession, void* splitParams) {
         }
     }
 
-    if (!appliedOverride && splitParams) {
+    if (splitParams) {
         bool shouldLog = (n <= 5 || (n % 120) == 0);
         if (!shouldLog) {
             const auto* words = reinterpret_cast<const uint64_t*>(splitParams);
@@ -521,7 +920,10 @@ void __fastcall HookRenderCameraBuilder(
     float subrectRight,
     float subrectTop) {
     uint64_t n = g_cameraBuildCount.fetch_add(1, std::memory_order_relaxed) + 1;
-    if (n <= 6 || (n % 120) == 0 || (g_monoOverrideActive.load(std::memory_order_relaxed) && g_overrideApplyCount.load(std::memory_order_relaxed) <= 5)) {
+    uint32_t mode = g_activeNativeMode.load(std::memory_order_relaxed);
+    if (n <= 6 || (n % 120) == 0 ||
+        (mode == qr::kModeMonoOverride && g_overrideApplyCount.load(std::memory_order_relaxed) <= 5) ||
+        (mode == qr::kModeStereo && g_stereoSubmitCount.load(std::memory_order_relaxed) <= 3)) {
         if (origin3 && angles3) {
             qr::Logf("[CameraBuilder] #%llu out=%p pos=(%.2f,%.2f,%.2f) ang=(%.2f,%.2f,%.2f) fov=%.2f asp=%.4f near=%.2f far=%.1f subrect=(%.3f,%.3f,%.3f,%.3f)",
                 static_cast<unsigned long long>(n), outCamera,
@@ -610,7 +1012,11 @@ bool InstallObservationHooks() {
 
     wchar_t exeBuf[MAX_PATH * 4] = {};
     DWORD len = GetModuleFileNameW(nullptr, exeBuf, static_cast<DWORD>(std::size(exeBuf)));
-    g_graphLogPath = (std::filesystem::path(std::wstring(exeBuf, len)).parent_path() / L"qr_rendergraph.log").wstring();
+    auto binDir = std::filesystem::path(std::wstring(exeBuf, len)).parent_path();
+    g_graphLogPath = (binDir / L"qr_rendergraph.log").wstring();
+    g_stereoGraphLogPath = (binDir / L"qr_rendergraph_stereo.log").wstring();
+    g_stereoLeftBmpPath = (binDir / L"qr_stage3_left.bmp").wstring();
+    g_stereoRightBmpPath = (binDir / L"qr_stage3_right.bmp").wstring();
 
     Logf("[Init] Waiting for engine2.dll, client.dll, rendersystemdx11.dll...");
     HMODULE hEngine2 = WaitForModule(L"engine2.dll", 30000);
@@ -668,7 +1074,7 @@ bool InstallObservationHooks() {
     }
 
     g_hooksActive = true;
-    Logf("[Init] Stage 1/2 hooks ACTIVE (1-frame DX11 render graph + Stage 2 shared-memory mono pose ready).");
+    Logf("[Init] Stage 1/2/3 hooks ACTIVE (DX11 render graph + Stage 2 mono + Stage 3 same-tick dual-eye stereo ready).");
     return true;
 }
 
@@ -676,6 +1082,13 @@ void RemoveObservationHooks() {
     if (!g_hooksActive) return;
     MH_DisableHook(MH_ALL_HOOKS);
     MH_Uninitialize();
+    for (int i = 0; i < 2; ++i) {
+        if (g_eyeColorTex[i]) { g_eyeColorTex[i]->Release(); g_eyeColorTex[i] = nullptr; }
+        if (g_eyeDepthTex[i]) { g_eyeDepthTex[i]->Release(); g_eyeDepthTex[i] = nullptr; }
+    }
+    if (g_lastWorldColorTex) { g_lastWorldColorTex->Release(); g_lastWorldColorTex = nullptr; }
+    if (g_lastMainDepthTex) { g_lastMainDepthTex->Release(); g_lastMainDepthTex = nullptr; }
+    if (g_d3dDevice) { g_d3dDevice->Release(); g_d3dDevice = nullptr; }
     g_poseConsumer.Close();
     g_hooksActive = false;
     Logf("[Shutdown] Hooks cleanly removed.");

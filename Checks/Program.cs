@@ -24,6 +24,8 @@ static class Checks
         if (args is ["--stereo", var output]) { StereoProbe.Run(output); return; }
         if (args is ["--hands", var path]) { TestHands(path); return; }
         if (args is ["--stage2-live", var secondsArg]) { TestStage2Live(int.Parse(secondsArg)); return; }
+        if (args is ["--stage3-live", var s3Sec]) { TestStage3Live(int.Parse(s3Sec), 0.064f); return; }
+        if (args is ["--stage3-live", var s3Sec2, var s3Ipd]) { TestStage3Live(int.Parse(s3Sec2), float.Parse(s3Ipd, System.Globalization.CultureInfo.InvariantCulture)); return; }
         TestSetup();
         var b = new Bow();
         bool Draw(bool shoulder, float length, bool rapid = false)
@@ -640,7 +642,51 @@ static class Checks
         using var bridge = new NativePoseBridge(@"Local\QuestRangePoseRing_UnitTest");
         ulong fid = bridge.PublishMono(45, 15, 1.5f, 123456789, fovDeg: 95, active: true);
         Check(fid == 1, "native pose ring publishes monotonically");
+        var (rx, ry, rz) = NativePoseBridge.Source2RightVector(0, 90, 0);
+        Check(Math.Abs(rx - 1f) < 1e-4 && Math.Abs(ry) < 1e-4 && Math.Abs(rz) < 1e-4, "Source2 right vector at North(yaw=90) is +X East");
+        ulong fid2 = bridge.PublishStereo(0, 12, 0, 123456790, ipdMeters: 0.064f, active: true);
+        Check(fid2 == 2, "native stereo pose publishes monotonically");
         bridge.PublishMono(0, 0, 0, 0, active: false);
+    }
+
+    // Drives 90 Hz stereo poses (fixed steady angle so Left/Right BMPs can be pixel-diffed cleanly) into Local\QuestRangePoseRing_v1.
+    static void TestStage3Live(int seconds, float ipdMeters)
+    {
+        using var link = new Workshop();
+        var state = link.ConnectAddon();
+        if (!state.Eye)
+        {
+            link.Send("view");
+            var waitFp = Stopwatch.StartNew();
+            while (waitFp.Elapsed.TotalSeconds < 5)
+            {
+                var s = link.Poll();
+                if (s is { Eye: true }) { state = s; break; }
+                Thread.Sleep(100);
+            }
+        }
+        Check(state.Eye, "Stage 3 entered first-person eye anchor mode"); Thread.Sleep(800);
+
+        using var bridge = new NativePoseBridge();
+        var sw = Stopwatch.StartNew();
+        int published = 0;
+        long lastConsumed = 0;
+        NativePoseTelemetry lastTel = default;
+        while (sw.Elapsed.TotalSeconds < seconds)
+        {
+            bridge.PublishStereo(315f, 15f, 0f, Stopwatch.GetTimestamp(), ipdMeters: ipdMeters, active: true);
+            published++;
+            var tel = bridge.ReadTelemetry();
+            if (tel.LastConsumedFrameId > (ulong)lastConsumed)
+            {
+                lastConsumed = (long)tel.LastConsumedFrameId;
+                lastTel = tel;
+            }
+            Thread.Sleep(11);
+        }
+        bridge.PublishStereo(0, 0, 0, 0, active: false);
+        Console.WriteLine($"STAGE3_LIVE ipd={ipdMeters:F3} published={published} consumedFrameId={lastTel.LastConsumedFrameId} activeMode={lastTel.ActiveMode} presents={lastTel.PresentCount} lastUs={lastTel.LastPoseToPresentUs} p50Us={lastTel.P50PoseToPresentUs} p95Us={lastTel.P95PoseToPresentUs}");
+        Check(lastTel.ActiveMode == 3 && lastTel.LastConsumedFrameId > 0, "Dota consumed Stage 3 same-tick stereo poses");
     }
 
     // Drives 90 Hz head poses into Local\QuestRangePoseRing_v1 against a running isolated Dota copy and prints pose->Present latency.

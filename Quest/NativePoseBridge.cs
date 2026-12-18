@@ -139,6 +139,85 @@ internal sealed unsafe class NativePoseBridge : IDisposable
         return frameId;
     }
 
+    // Source 2 right vector from QAngle (pitch, yaw, roll) in degrees (+X east, +Y north, +Z up).
+    public static (float X, float Y, float Z) Source2RightVector(float pitchDeg, float yawDeg, float rollDeg)
+    {
+        float p = pitchDeg * (MathF.PI / 180f);
+        float y = yawDeg * (MathF.PI / 180f);
+        float r = rollDeg * (MathF.PI / 180f);
+        float sp = MathF.Sin(p), cp = MathF.Cos(p);
+        float sy = MathF.Sin(y), cy = MathF.Cos(y);
+        float sr = MathF.Sin(r), cr = MathF.Cos(r);
+        return (
+            -sr * sp * cy + cr * sy,
+            -sr * sp * sy - cr * cy,
+            -sr * cp);
+    }
+
+    public const float DotaUnitsPerMeter = 87.5f;
+
+    public ulong PublishStereo(float qrYawDeg, float qrPitchDeg, float rollDeg, long predictedDisplayTime,
+        float ipdMeters = 0.064f, float fovDeg = 0,
+        float headOffsetX = 0, float headOffsetY = 0, float headOffsetZ = 0, bool active = true)
+    {
+        var buf = (NativePoseRingBuffer*)ptr;
+        long now = Stopwatch.GetTimestamp();
+        if (!active)
+        {
+            Volatile.Write(ref buf->Flags, 0u);
+            Volatile.Write(ref buf->HeartbeatQpc, now);
+            return nextFrameId;
+        }
+
+        ulong frameId = ++nextFrameId;
+        long nextSeq = Volatile.Read(ref buf->WriteSeq) + 1;
+        int idx = (int)(nextSeq & 7);
+        var (p, y, r) = ToSource2Angles(qrYawDeg, qrPitchDeg, rollDeg);
+        var (rx, ry, rz) = Source2RightVector(p, y, r);
+        float halfIpdDota = ipdMeters * 0.5f * DotaUnitsPerMeter;
+
+        NativePoseSlot slot = default;
+        slot.FrameId = frameId;
+        slot.PredictedDisplayTime = predictedDisplayTime;
+        slot.QpcPublished = now;
+        slot.IpdMeters = ipdMeters;
+        slot.EyeMode = 2;
+        slot.CenterPitchDeg = p;
+        slot.CenterYawDeg = y;
+        slot.CenterRollDeg = r;
+        slot.CenterFovDeg = fovDeg;
+        slot.HeadOffsetX = headOffsetX;
+        slot.HeadOffsetY = headOffsetY;
+        slot.HeadOffsetZ = headOffsetZ;
+
+        slot.Eye0 = new NativeEyeSlot
+        {
+            OffsetX = -rx * halfIpdDota,
+            OffsetY = -ry * halfIpdDota,
+            OffsetZ = -rz * halfIpdDota,
+            PitchDeg = p,
+            YawDeg = y,
+            RollDeg = r,
+        };
+        slot.Eye1 = new NativeEyeSlot
+        {
+            OffsetX = rx * halfIpdDota,
+            OffsetY = ry * halfIpdDota,
+            OffsetZ = rz * halfIpdDota,
+            PitchDeg = p,
+            YawDeg = y,
+            RollDeg = r,
+        };
+
+        NativePoseSlot* slots = &buf->Slot0;
+        slots[idx] = slot;
+        Thread.MemoryBarrier();
+        Volatile.Write(ref buf->WriteSeq, nextSeq);
+        Volatile.Write(ref buf->Flags, FlagActive | FlagStereoRequested);
+        Volatile.Write(ref buf->HeartbeatQpc, now);
+        return frameId;
+    }
+
     public NativePoseTelemetry ReadTelemetry()
     {
         var buf = (NativePoseRingBuffer*)ptr;
