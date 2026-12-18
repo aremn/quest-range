@@ -274,6 +274,54 @@ local function input(_, action, ...)
     end
 end
 
+-- Two local practice opponents. Use the engine's attack order so its movement,
+-- wind-up, range and damage rules apply. Never issue orders against a hidden hero.
+local opponents = {
+    { name = "npc_dota_hero_sven", side = -1 },
+    { name = "npc_dota_hero_legion_commander", side = 1 }
+}
+function Precache(context)
+    for _, slot in ipairs(opponents) do PrecacheUnitByNameSync(slot.name, context) end
+end
+
+local home
+local function combatThink()
+    if GameRules:IsGamePaused() then return 0.5 end
+    local hero = PlayerResource:GetSelectedHeroEntity(playerID)
+    if not home and hero and hero:IsAlive() then home = hero:GetAbsOrigin() end
+    local now = GameRules:GetGameTime()
+    local engage = home and view and hero and hero:IsAlive() and not switching
+        and (hero:GetAbsOrigin() - home):Length2D() >= 1600
+    for _, slot in ipairs(opponents) do
+        local unit = slot.unit
+        if unit and (unit:IsNull() or not unit:IsAlive()) then
+            if not unit:IsNull() then UTIL_Remove(unit) end
+            slot.unit, slot.target, slot.nextAt = nil, nil, now + 15
+            unit = nil
+        end
+        if engage and not unit and (not slot.nextAt or now >= slot.nextAt) then
+            local f = hero:GetForwardVector()
+            local spawn = hero:GetAbsOrigin() + f * 850 + Vector(-f.y, f.x, 0) * (slot.side * 220)
+            unit = CreateUnitByName(slot.name, spawn, true, nil, nil, DOTA_TEAM_BADGUYS)
+            assert(unit, "Quest Range could not spawn " .. slot.name)
+            slot.unit = unit
+        end
+        if unit then
+            if engage and unit:CanEntityBeSeenByMyTeam(hero) then
+                if slot.target ~= hero or unit:GetAttackTarget() ~= hero and not unit:IsMoving() then
+                    ExecuteOrderFromTable({ UnitIndex = unit:entindex(), OrderType = DOTA_UNIT_ORDER_ATTACK_TARGET,
+                        TargetIndex = hero:entindex() })
+                    slot.target = hero
+                end
+            elseif slot.target then
+                unit:Stop()
+                slot.target = nil
+            end
+        end
+    end
+    return 0.5
+end
+
 function Activate()
     if not IsInToolsMode() then return end
     LinkLuaModifier("modifier_qr_manual", "vr_modifiers", LUA_MODIFIER_MOTION_NONE)
@@ -286,6 +334,7 @@ function Activate()
     GameRules:SetPreGameTime(5)
     -- Picked without the mouse, so the player never leaves the headset.
     GameRules:GetGameModeEntity():SetCustomGameForceHero("npc_dota_hero_juggernaut")
+    GameRules:GetGameModeEntity():SetContextThink("QuestRangeOpponents", combatThink, 0.5)
     Convars:RegisterCommand("quest_range", input, "Quest Range local controller", 0)
     -- A launch is not a hit. This arrives when the projectile or blade actually deals damage.
     ListenToGameEvent("entity_hurt", function(e)

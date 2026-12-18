@@ -25,10 +25,11 @@ DOTA_UNIT_TARGET_FLAG_FOW_VISIBLE, DOTA_UNIT_TARGET_FLAG_NO_INVIS, DOTA_UNIT_TAR
 FIND_CLOSEST, ACT_DOTA_ATTACK = 1, 1503
 function print(line) printed = line end
 
+local think
 GameRules = { SetCustomGameSetupTimeout=noop, SetHeroSelectionTime=noop, SetPreGameTime=noop,
     SetStrategyTime=noop, SetShowcaseTime=noop,
     GetGameTime=function() return time end, IsGamePaused=function() return false end,
-    GetGameModeEntity=function() return { SetCustomGameForceHero=function(_, name) forced = name end } end }
+    GetGameModeEntity=function() return { SetContextThink=function(_, _, fn) think=fn end, SetCustomGameForceHero=function(_, name) forced = name end } end }
 Convars = { RegisterCommand=function(_, name, fn) assert(name == "quest_range"); cmd = fn end }
 CustomGameEventManager = {
     Send_ServerToPlayer=function(_, _, name, data) event = {name, data} end
@@ -243,6 +244,47 @@ assert(hits == 8)
 time=40.4
 across(11, -30)
 assert(hits == 8)
+-- Practice enemies stay away from spawn and do not reset the attack wind-up on every tick.
+local spawned, orders, stops, visible, assets = {}, {}, 0, true, {}
+DOTA_TEAM_BADGUYS, DOTA_UNIT_ORDER_ATTACK_TARGET = 3, 4
+function PrecacheUnitByNameSync(name) assets[name] = true end
+function CreateUnitByName(name, pos, clear, _, _, team)
+    assert(assets[name] and team == 3 and clear)
+    local index = #spawned + 1
+    local bot = { pos=pos, IsAlive=yes, IsNull=no, IsMoving=no, entindex=function() return index end,
+        CanEntityBeSeenByMyTeam=function() return visible end, GetAttackTarget=function() return hero end,
+        Stop=function() stops = stops+1 end }
+    spawned[index] = bot
+    return bot
+end
+function ExecuteOrderFromTable(order)
+    assert(order.OrderType == 4 and order.TargetIndex == 52)
+    orders[#orders+1] = order.UnitIndex
+end
+function UTIL_Remove(unit) unit.IsNull = yes end
+Precache({})
+assert(think() == .5 and #spawned == 0)
+local homeOrigin = hero.GetAbsOrigin
+hero.GetAbsOrigin = function() return Vector(0,1800,0) end
+think()
+assert(#spawned == 2 and spawned[1].pos.x ~= spawned[2].pos.x and #orders == 2)
+think()
+assert(#orders == 2, "do not interrupt the attack")
+visible = false
+think()
+assert(stops == 2)
+visible = true
+think()
+assert(#orders == 4)
+spawned[1].IsAlive = no
+think()
+assert(#spawned == 2 and spawned[1]:IsNull())
+time = time + 16
+think()
+assert(#spawned == 3 and #orders == 5, "only the defeated opponent returns")
+hero.GetAbsOrigin = homeOrigin
+think()
+assert(stops == 4, "stop at the base")
 -- The map view switches heroes: the new one takes the old one's place, gold and experience.
 local replaced, removed, archerHidden, movedTo, pendingPrecache
 local drowPos = Vector(999, 999, 0)
@@ -277,4 +319,4 @@ assert(replaced[1] == 0 and replaced[2] == "npc_dota_hero_drow_ranger" and repla
 assert(removed == hero and not archerHidden and movedTo and movedTo.x == 0 and movedTo.y == 0, "old hero removed and position preserved")
 assert(event[1] == "qr_focus", "camera focuses new hero in map view")
 assert(printed:match("^QUEST_RANGE 9 0 %d+ %d+ 1 6 "), printed)
-io.write("PASS Tools gate, forced hero, hero switch, hero gate, hidden hero, ping, 3D bow ray, range, cooldown, rapid, head look, move, blade cover, reach, one strike per swing, view exit\n")
+io.write("PASS Tools gate, forced hero, hero switch, hero gate, hidden hero, ping, 3D bow ray, range, cooldown, rapid, head look, move, blade cover, reach, one strike per swing, two opponents, view exit\n")
