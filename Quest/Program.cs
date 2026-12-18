@@ -23,6 +23,19 @@ static class Program
                 else Console.WriteLine(Setup.Install(path) ? "Quest Range installed." : "Quest Range up to date.");
                 return 0;
             }
+            // A desktop shortcut for the isolated copy must never start the Steam installation.
+            if (args is ["--attach-copy", var copyRoot])
+            {
+                var rootPath = Path.GetFullPath(copyRoot);
+                var exe = Path.Combine(rootPath, "game", "bin", "win64", "dota2.exe");
+                if (rootPath.Contains("steamapps", StringComparison.OrdinalIgnoreCase)
+                    || !File.Exists(Path.Combine(rootPath, ".qr_isolated_copy"))
+                    || Process.GetProcessesByName("dota2") is not [var game]
+                    || !string.Equals(game.MainModule?.FileName, exe, StringComparison.OrdinalIgnoreCase))
+                    throw new IOException("Изолированная копия Dota 2 не запущена.");
+                Setup.RequireXR(false);
+                return RunVR(args);
+            }
             if (args.Length == 0 || args is ["--check"])
             {
                 // Resolve StereoKitC via the .NET bundle before SK.Initialize calls LoadLibraryW.
