@@ -87,13 +87,14 @@ local function covers(unit, eye, d)
     return math.max(z1, z2) >= o.z - 24 and math.min(z1, z2) <= o.z + top
 end
 
--- The headset sends hilt and tip from its last frame and from this one, relative to the eye.
+-- The headset sends hilt and tip from its last frame and from this one, relative to the eye,
+-- then how far the eye has moved from its place above the hero.
 -- A strike counts once per swing, when the swept blade covers an enemy within attack range.
 local function blade(hero, now, id, v)
     if id ~= swing then swing, swingDone, swingRange = id, false, false end
     if swingDone then return end
     local origin = hero:GetAbsOrigin()
-    local eye = origin + Vector(0, 0, EYE)
+    local eye = origin + Vector(v[13], v[14], EYE + v[15])
     local reach = hero:Script_GetAttackRange() + hero:GetHullRadius()
     -- Search past the reach, so a blade over a distant enemy says it is out of range.
     local units = FindUnitsInRadius(hero:GetTeamNumber(), origin, nil, reach + 1200,
@@ -221,9 +222,9 @@ local function input(_, action, ...)
         if ready(hero, now) then report(hero, now, "Miss") end
         return
     end
-    if action == "blade" and view and kind(hero) == 2 and x and #args == 13 then
+    if action == "blade" and view and kind(hero) == 2 and x and #args == 16 then
         local v = {}
-        for i = 2, 13 do
+        for i = 2, 16 do
             v[i-1] = tonumber(args[i])
             if not v[i-1] or math.abs(v[i-1]) > 400 then return end
         end

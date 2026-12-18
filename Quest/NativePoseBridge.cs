@@ -4,34 +4,28 @@ using System.Runtime.InteropServices;
 
 namespace QuestRange;
 
+// Shared memory with the DLL inside the isolated Dota copy. Native/src/pose_ring.hpp mirrors these layouts.
+
+// Offset from the first-person camera at the hero's eye in Dota units, and a Source 2 QAngle in degrees.
 [StructLayout(LayoutKind.Sequential)]
 internal struct NativeEyeSlot
 {
     public float OffsetX, OffsetY, OffsetZ;
     public float PitchDeg, YawDeg, RollDeg;
-    public float TanLeft, TanRight, TanUp, TanDown;
 }
 
 [StructLayout(LayoutKind.Sequential)]
 internal struct NativePoseSlot
 {
     public ulong FrameId;
-    public long PredictedDisplayTime;
     public long QpcPublished;
-    public float IpdMeters;
-    public uint EyeMode;
-    public float CenterPitchDeg;
-    public float CenterYawDeg;
-    public float CenterRollDeg;
-    public float CenterFovDeg;
-    public float HeadOffsetX, HeadOffsetY, HeadOffsetZ;
-    public uint Reserved0;
-    public NativeEyeSlot Eye0;
-    public NativeEyeSlot Eye1;
+    public float FovDeg;
+    public float Aspect;
+    public NativeEyeSlot Left, Right;
 }
 
 [StructLayout(LayoutKind.Sequential)]
-internal struct NativePoseTelemetry
+internal unsafe struct NativePoseTelemetry
 {
     public ulong LastConsumedFrameId;
     public long LastPoseToPresentUs;
@@ -39,8 +33,28 @@ internal struct NativePoseTelemetry
     public long P95PoseToPresentUs;
     public uint PresentCount;
     public uint ActiveMode;
-    public uint SimTick;
-    public uint Reserved0, Reserved1, Reserved2, Reserved3, Reserved4;
+    fixed uint reserved[6];
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal struct NativeEyePair
+{
+    public ulong FrameId;
+    public ulong FenceValue;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal unsafe struct NativeEyeExport
+{
+    public const int Slots = 4;
+    public uint Generation;
+    public uint ConsumerPid;
+    public uint Width, Height;
+    public ulong Fence;
+    public fixed ulong Textures[Slots];
+    public NativeEyePair Pair0, Pair1, Pair2, Pair3;
+    public int Reading;
+    fixed uint reserved[3];
 }
 
 [StructLayout(LayoutKind.Sequential)]
@@ -53,188 +67,81 @@ internal unsafe struct NativePoseRingBuffer
     public long WriteSeq;
     public long HeartbeatQpc;
     public long QpcFreq;
-    public ulong Reserved0, Reserved1, Reserved2;
+    fixed ulong reserved[3];
     public NativePoseSlot Slot0, Slot1, Slot2, Slot3, Slot4, Slot5, Slot6, Slot7;
     public NativePoseTelemetry Telemetry;
+    public NativeEyeExport Eyes;
 }
 
-// Publishes OpenXR head/eye poses into Local\QuestRangePoseRing_v1 for the isolated native stereo hook.
-// Safe to run alongside the WGC fallback: if the native DLL is absent, writes stay in local shared memory at zero cost.
+// Publishes the poses of both eyes. Without the DLL on the other side nothing reads them.
 internal sealed unsafe class NativePoseBridge : IDisposable
 {
-    public const string MappingName = @"Local\QuestRangePoseRing_v1";
-    public const uint Magic = 0x51525052u; // 'QRPR'
-    public const uint Version = 1u;
-    public const uint FlagActive = 1u << 0;
-    public const uint FlagStereoRequested = 1u << 1;
+    const uint Magic = 0x51525052u; // 'QRPR'
+    const uint Version = 2, Active = 1;
 
-    readonly MemoryMappedFile mmf;
+    readonly MemoryMappedFile file;
     readonly MemoryMappedViewAccessor view;
-    byte* ptr;
-    ulong nextFrameId;
+    readonly EventWaitHandle posted;
+    readonly NativePoseRingBuffer* ring;
+    ulong frameId;
 
-    public NativePoseBridge(string mappingName = MappingName)
+    public NativePoseBridge(string suffix = "_v2")
     {
-        if (Marshal.SizeOf<NativePoseRingBuffer>() != 1280)
-            throw new InvalidOperationException($"NativePoseRingBuffer size mismatch: {Marshal.SizeOf<NativePoseRingBuffer>()}");
-
-        mmf = MemoryMappedFile.CreateOrOpen(mappingName, 1280, MemoryMappedFileAccess.ReadWrite);
-        view = mmf.CreateViewAccessor(0, 1280, MemoryMappedFileAccess.ReadWrite);
-        view.SafeMemoryMappedViewHandle.AcquirePointer(ref ptr);
-        var buf = (NativePoseRingBuffer*)ptr;
-        buf->Magic = Magic;
-        buf->Version = Version;
-        buf->ProducerPid = (uint)Environment.ProcessId;
-        buf->Flags = 0;
-        buf->QpcFreq = Stopwatch.Frequency;
-        Volatile.Write(ref buf->WriteSeq, 0);
-        Volatile.Write(ref buf->HeartbeatQpc, Stopwatch.GetTimestamp());
+        if (sizeof(NativePoseRingBuffer) != 840)
+            throw new InvalidOperationException($"NativePoseRingBuffer size mismatch: {sizeof(NativePoseRingBuffer)}");
+        file = MemoryMappedFile.CreateOrOpen(@"Local\QuestRangePoseRing" + suffix, sizeof(NativePoseRingBuffer), MemoryMappedFileAccess.ReadWrite);
+        view = file.CreateViewAccessor(0, sizeof(NativePoseRingBuffer), MemoryMappedFileAccess.ReadWrite);
+        posted = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\QuestRangePose" + suffix);
+        byte* start = null;
+        view.SafeMemoryMappedViewHandle.AcquirePointer(ref start);
+        ring = (NativePoseRingBuffer*)start;
+        // The game may still hold this memory from an earlier run of Quest.exe.
+        ring->Flags = 0;
+        ring->Telemetry = default;
+        ring->Eyes.Reading = -1;
+        ring->QpcFreq = Stopwatch.Frequency;
+        Volatile.Write(ref ring->WriteSeq, 0);
+        Volatile.Write(ref ring->HeartbeatQpc, Stopwatch.GetTimestamp());
+        ring->ProducerPid = (uint)Environment.ProcessId;
+        ring->Version = Version;
+        Volatile.Write(ref ring->Magic, Magic);
     }
 
-    // Converts Quest Range (yawCCWFromNorthDeg, pitchDownDeg) to Source 2 QAngle (pitch, yawCCWFromEast, roll).
-    // Quest Range yaw=0 looks North (+Y) and increases CCW; Source 2 QAngle.y=0 looks East (+X) and increases CCW.
-    public static (float Pitch, float Yaw, float Roll) ToSource2Angles(float qrYawDeg, float qrPitchDeg, float rollDeg = 0)
-    {
-        float s2Yaw = ((90f + qrYawDeg) % 360f + 360f) % 360f;
-        return (qrPitchDeg, s2Yaw, rollDeg);
-    }
+    public NativeEyeExport* Eyes => &ring->Eyes;
+    public NativePoseTelemetry Telemetry { get { Thread.MemoryBarrier(); return ring->Telemetry; } }
 
-    public ulong PublishMono(float qrYawDeg, float qrPitchDeg, float rollDeg, long predictedDisplayTime,
-        float fovDeg = 0, float headOffsetX = 0, float headOffsetY = 0, float headOffsetZ = 0, bool active = true)
+    // True once the DLL answers: this Dota renders both eyes itself.
+    public bool Hooked => Volatile.Read(ref ring->Telemetry.PresentCount) != 0;
+
+    public ulong Publish(in NativeEyeSlot left, in NativeEyeSlot right, float fovDeg, float aspect)
     {
-        var buf = (NativePoseRingBuffer*)ptr;
-        long now = Stopwatch.GetTimestamp();
-        if (!active)
+        long now = Stopwatch.GetTimestamp(), next = ring->WriteSeq + 1;
+        (&ring->Slot0)[next & 7] = new NativePoseSlot
         {
-            Volatile.Write(ref buf->Flags, 0u);
-            Volatile.Write(ref buf->HeartbeatQpc, now);
-            return nextFrameId;
-        }
-
-        ulong frameId = ++nextFrameId;
-        long nextSeq = Volatile.Read(ref buf->WriteSeq) + 1;
-        int idx = (int)(nextSeq & 7);
-        var (p, y, r) = ToSource2Angles(qrYawDeg, qrPitchDeg, rollDeg);
-
-        NativePoseSlot slot = default;
-        slot.FrameId = frameId;
-        slot.PredictedDisplayTime = predictedDisplayTime;
-        slot.QpcPublished = now;
-        slot.IpdMeters = 0.064f;
-        slot.EyeMode = 1;
-        slot.CenterPitchDeg = p;
-        slot.CenterYawDeg = y;
-        slot.CenterRollDeg = r;
-        slot.CenterFovDeg = fovDeg;
-        slot.HeadOffsetX = headOffsetX;
-        slot.HeadOffsetY = headOffsetY;
-        slot.HeadOffsetZ = headOffsetZ;
-
-        NativePoseSlot* slots = &buf->Slot0;
-        slots[idx] = slot;
+            FrameId = ++frameId, QpcPublished = now, FovDeg = fovDeg, Aspect = aspect, Left = left, Right = right
+        };
         Thread.MemoryBarrier();
-        Volatile.Write(ref buf->WriteSeq, nextSeq);
-        Volatile.Write(ref buf->Flags, FlagActive);
-        Volatile.Write(ref buf->HeartbeatQpc, now);
+        Volatile.Write(ref ring->WriteSeq, next);
+        Volatile.Write(ref ring->HeartbeatQpc, now);
+        Volatile.Write(ref ring->Flags, Active);
+        posted.Set();
         return frameId;
     }
 
-    // Source 2 right vector from QAngle (pitch, yaw, roll) in degrees (+X east, +Y north, +Z up).
-    public static (float X, float Y, float Z) Source2RightVector(float pitchDeg, float yawDeg, float rollDeg)
+    // Outside first person the game uses its own camera.
+    public void Idle()
     {
-        float p = pitchDeg * (MathF.PI / 180f);
-        float y = yawDeg * (MathF.PI / 180f);
-        float r = rollDeg * (MathF.PI / 180f);
-        float sp = MathF.Sin(p), cp = MathF.Cos(p);
-        float sy = MathF.Sin(y), cy = MathF.Cos(y);
-        float sr = MathF.Sin(r), cr = MathF.Cos(r);
-        return (
-            -sr * sp * cy + cr * sy,
-            -sr * sp * sy - cr * cy,
-            -sr * cp);
-    }
-
-    public const float DotaUnitsPerMeter = 87.5f;
-
-    public ulong PublishStereo(float qrYawDeg, float qrPitchDeg, float rollDeg, long predictedDisplayTime,
-        float ipdMeters = 0.064f, float fovDeg = 0,
-        float headOffsetX = 0, float headOffsetY = 0, float headOffsetZ = 0, bool active = true)
-    {
-        var buf = (NativePoseRingBuffer*)ptr;
-        long now = Stopwatch.GetTimestamp();
-        if (!active)
-        {
-            Volatile.Write(ref buf->Flags, 0u);
-            Volatile.Write(ref buf->HeartbeatQpc, now);
-            return nextFrameId;
-        }
-
-        ulong frameId = ++nextFrameId;
-        long nextSeq = Volatile.Read(ref buf->WriteSeq) + 1;
-        int idx = (int)(nextSeq & 7);
-        var (p, y, r) = ToSource2Angles(qrYawDeg, qrPitchDeg, rollDeg);
-        var (rx, ry, rz) = Source2RightVector(p, y, r);
-        float halfIpdDota = ipdMeters * 0.5f * DotaUnitsPerMeter;
-
-        NativePoseSlot slot = default;
-        slot.FrameId = frameId;
-        slot.PredictedDisplayTime = predictedDisplayTime;
-        slot.QpcPublished = now;
-        slot.IpdMeters = ipdMeters;
-        slot.EyeMode = 2;
-        slot.CenterPitchDeg = p;
-        slot.CenterYawDeg = y;
-        slot.CenterRollDeg = r;
-        slot.CenterFovDeg = fovDeg;
-        slot.HeadOffsetX = headOffsetX;
-        slot.HeadOffsetY = headOffsetY;
-        slot.HeadOffsetZ = headOffsetZ;
-
-        slot.Eye0 = new NativeEyeSlot
-        {
-            OffsetX = -rx * halfIpdDota,
-            OffsetY = -ry * halfIpdDota,
-            OffsetZ = -rz * halfIpdDota,
-            PitchDeg = p,
-            YawDeg = y,
-            RollDeg = r,
-        };
-        slot.Eye1 = new NativeEyeSlot
-        {
-            OffsetX = rx * halfIpdDota,
-            OffsetY = ry * halfIpdDota,
-            OffsetZ = rz * halfIpdDota,
-            PitchDeg = p,
-            YawDeg = y,
-            RollDeg = r,
-        };
-
-        NativePoseSlot* slots = &buf->Slot0;
-        slots[idx] = slot;
-        Thread.MemoryBarrier();
-        Volatile.Write(ref buf->WriteSeq, nextSeq);
-        Volatile.Write(ref buf->Flags, FlagActive | FlagStereoRequested);
-        Volatile.Write(ref buf->HeartbeatQpc, now);
-        return frameId;
-    }
-
-    public NativePoseTelemetry ReadTelemetry()
-    {
-        var buf = (NativePoseRingBuffer*)ptr;
-        Thread.MemoryBarrier();
-        return buf->Telemetry;
+        Volatile.Write(ref ring->Flags, 0);
+        Volatile.Write(ref ring->HeartbeatQpc, Stopwatch.GetTimestamp());
     }
 
     public void Dispose()
     {
-        if (ptr != null)
-        {
-            var buf = (NativePoseRingBuffer*)ptr;
-            Volatile.Write(ref buf->Flags, 0u);
-            view.SafeMemoryMappedViewHandle.ReleasePointer();
-            ptr = null;
-        }
+        Idle();
+        posted.Set();
+        view.SafeMemoryMappedViewHandle.ReleasePointer();
         view.Dispose();
-        mmf.Dispose();
+        file.Dispose();
+        posted.Dispose();
     }
 }

@@ -3,7 +3,7 @@ using static System.FormattableString;
 
 namespace QuestRange;
 
-sealed class Stage
+sealed class Stage : IDisposable
 {
     // First-person frames sit on a plane this far along the view they were rendered with,
     // fixed in the room. Head turns need no new game frame. Hands and weapons draw in front.
@@ -12,7 +12,9 @@ sealed class Stage
     const long Fade = 450;
     readonly Workshop link;
     readonly Capture capture;
-    readonly NativePoseBridge? nativePose;
+    readonly NativePoseBridge bridge = new();
+    WorldLayer? world;
+    double focusAt;
     readonly Material map = Material.Unlit.Copy();
     readonly Dictionary<Tex, Material> views = [];
     readonly Mesh plane, bladeMesh = BuildBladeMesh();
@@ -30,6 +32,7 @@ sealed class Stage
     Panel panel;
     double moveAt;
     bool moving, pressed, turning, eye, entered;
+    static readonly Color Background = new(.006f, .012f, .025f);
     static readonly Color32 Gold = new(255, 190, 77, 255);
     static readonly Color32 Cyan = new(66, 243, 222, 255);
     // Heroes the map view switches to with the right ray: a sword for melee heroes, a bow for the two archers.
@@ -92,12 +95,11 @@ sealed class Stage
         this.capture = capture;
         var texture = capture.Texture;
         this.link = link;
-        try { nativePose = new NativePoseBridge(); } catch { nativePose = null; }
         aspect = (float)texture.Width / texture.Height;
         plane = Plane(aspect);
         map[MatParamName.DiffuseTex] = texture;
         Renderer.EnableSky = false;
-        Renderer.ClearColor = new Color(.006f, .012f, .025f);
+        Renderer.ClearColor = Background;
         Renderer.SkyLight = SphericalHarmonics.FromLights([
             new SHLight { directionTo = new Vec3(-.4f, 1, .6f).Normalized, color = new Color(1.6f, 1.5f, 1.4f) },
             new SHLight { directionTo = new Vec3(.5f, -.3f, -.6f).Normalized, color = new Color(.35f, .45f, .6f) }
@@ -179,6 +181,12 @@ sealed class Stage
         Text.Add(attack.Label(now), Matrix.TRS(at + head.Up * .024f, facing, 1.1f), textColor);
     }
 
+    public void Dispose()
+    {
+        world?.Dispose();
+        bridge.Dispose();
+    }
+
     Material View(Tex texture)
     {
         if (!views.TryGetValue(texture, out var material))
@@ -215,6 +223,21 @@ sealed class Stage
         return shown;
     }
 
+    // The world lies under this layer, so everything StereoKit leaves empty stays transparent.
+    bool DrawWorld()
+    {
+        if (world == null) return false;
+        bool drawn = world.Submit();
+        // A covered game window stops rendering. Bring it back without taking the headset off.
+        if (world.Age > 1.5 && !capture.Focused && Time.Total >= focusAt)
+        {
+            capture.Focus();
+            focusAt = Time.Total + 1;
+        }
+        if (drawn) Renderer.ClearColor = Color.BlackTransparent;
+        return drawn;
+    }
+
     public void Draw(State state)
     {
         var right = Input.Controller(Handed.Right);
@@ -234,6 +257,7 @@ sealed class Stage
             eye = state.Eye;
             ResetHands();
             capture.Forget();
+            world?.Enter();
             if (eye) entered = look.Enter(head, state.Yaw);
             else Recenter();
         }
@@ -262,34 +286,25 @@ sealed class Stage
             }
             if (Math.Abs(turn.x) < .3f) turning = false;
         }
-        // Stage 2: publish head pose directly into shared memory for the isolated native hook (zero VConsole latency).
-        bool nativeCameraActive = false;
-        if (nativePose != null)
-        {
-            if (eye && entered && !toggleView)
-            {
-                float qy = look.CameraYaw(head.Forward);
-                float qp = Look.CameraPitch(head.Forward);
-                long xrTime = Backend.XRType == BackendXRType.OpenXR ? Backend.OpenXR.Time : 0;
-                nativePose.PublishMono(qy, qp, 0, xrTime, active: true);
-                nativeCameraActive = nativePose.ReadTelemetry().ActiveMode >= 2;
-            }
-            else
-            {
-                nativePose.PublishMono(0, 0, 0, 0, active: false);
-            }
-        }
+        // The isolated Dota copy renders both eyes itself. The regular game is captured as a flat image.
+        bool stereo = eye && bridge.Hooked;
+        if (stereo && entered && !toggleView) (world ??= new WorldLayer(bridge)).Publish(look);
+        else bridge.Idle();
+        // Walking, shots and health bars use the Panorama camera in both cases.
         // Send the current head pose before WGC's synchronous D3D11 Map can stall this thread.
-        if (eye && entered && !toggleView && !nativeCameraActive && look.Step(head.Forward, Time.Total) is string command)
-            link.Send(command);
-        capture.Update();
-        if (!capture.Ready) return;
+        if (eye && entered && !toggleView && look.Step(head.Forward, Time.Total) is string command) link.Send(command);
+        Renderer.ClearColor = Background;
+        if (!stereo)
+        {
+            capture.Update();
+            if (!capture.Ready) return;
+        }
         var status = Status(state, tracked, bow.Phase);
         var facing = Quat.LookAt(Vec3.Zero, -head.Forward, head.Up);
         if (eye)
         {
             if (!entered) return;
-            if (DrawFrames(head.position) == 0)
+            if (!(stereo ? DrawWorld() : DrawFrames(head.position) > 0))
             {
                 Text.Add("WAITING FOR GAME    /    B  MAP", Matrix.TRS(head.position + head.Forward, facing, 1));
                 ResetHands();
@@ -459,7 +474,9 @@ sealed class Stage
         }
         else if (trail.Count > 0) trail.Clear();
         if (!active) return;
-        var points = new[] { lastHilt, lastTip, hilt, tip }.Select(p => look.ToDota(p - head.position));
+        // Only the stereo camera leans with the head.
+        var lean = eye && bridge.Hooked ? look.Offset(head.position) : Vec3.Zero;
+        var points = new[] { lastHilt, lastTip, hilt, tip }.Select(p => look.ToDota(p - head.position)).Append(lean);
         link.Send($"blade {blade.Id} " + string.Join(" ", points.Select(p => Invariant($"{p.x:F1} {p.y:F1} {p.z:F1}"))));
     }
 }

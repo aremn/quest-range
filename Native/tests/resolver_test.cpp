@@ -66,10 +66,8 @@ int main(int argc, char** argv) {
 
     // 1b. PoseRingBuffer ABI & layout sanity checks (must match C# NativePoseBridge).
     {
-        Check(sizeof(qr::EyeSlot) == 40, "EyeSlot size == 40");
-        Check(sizeof(qr::PoseRingSlot) == 144, "PoseRingSlot size == 144");
-        Check(sizeof(qr::PoseRingTelemetry) == 64, "PoseRingTelemetry size == 64");
-        Check(sizeof(qr::PoseRingBuffer) == 1280, "PoseRingBuffer size == 1280");
+        Check(sizeof(qr::PoseRingSlot) == 72 && sizeof(qr::PoseRingTelemetry) == 64
+            && sizeof(qr::EyeExport) == 136 && sizeof(qr::PoseRingBuffer) == 840, "shared memory layout");
     }
 
     // 2. Dynamic PE64 resolver test against real copied engine2.dll & client.dll (no hardcoded RVAs).

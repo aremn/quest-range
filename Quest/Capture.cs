@@ -128,7 +128,8 @@ sealed class Capture : IDisposable
         finally { Marshal.Release(dxgi); }
     }
 
-    static unsafe nint ImmediateContext()
+    // Backend.D3D11.D3DContext is null in StereoKit 0.3.11. The caller releases the result.
+    internal static unsafe nint ImmediateContext()
     {
         var device = Backend.D3D11.D3DDevice;
         // ID3D11Device::GetImmediateContext (d3d11.h).

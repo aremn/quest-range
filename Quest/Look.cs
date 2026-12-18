@@ -107,6 +107,23 @@ sealed class Look
         return new Vec3(-f * MathF.Sin(b) - l * MathF.Cos(b), f * MathF.Cos(b) - l * MathF.Sin(b), offset.y) * UnitsPerMeter;
     }
 
+    // How far the head is from where first person started, in Dota units.
+    public Vec3 Offset(Vec3 head) => ToDota(head - pivot);
+
+    // The Source 2 camera of one headset eye. Unlike the flat view, it follows head position, roll and any pitch.
+    public NativeEyeSlot Camera(Pose eye)
+    {
+        Vec3 at = Offset(eye.position), forward = ToDota(eye.Forward), right = ToDota(eye.Right), up = ToDota(eye.Up);
+        const float degrees = 180 / MathF.PI;
+        return new NativeEyeSlot
+        {
+            OffsetX = at.x, OffsetY = at.y, OffsetZ = at.z,
+            PitchDeg = MathF.Atan2(-forward.z, MathF.Sqrt(forward.x * forward.x + forward.y * forward.y)) * degrees,
+            YawDeg = MathF.Atan2(forward.y, forward.x) * degrees,
+            RollDeg = MathF.Atan2(-right.z, up.z) * degrees
+        };
+    }
+
     // Image plane of a first-person frame: camera-space vertices (x, y, -1) land at distance
     // meters along the frame's view, scaled by its projection.
     public Matrix Place(FramePose pose, Vec3 eye, float distance)

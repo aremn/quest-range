@@ -35,6 +35,7 @@ add_library(qr_stereo SHARED
     src/dllmain.cpp
     src/ags_exports.cpp
     src/hooks_observe.cpp
+    src/eye_exporter.cpp
 )
 target_include_directories(qr_stereo PRIVATE ${minhook_SOURCE_DIR}/include)
 target_link_libraries(qr_stereo PRIVATE qr_core minhook d3d11 dxgi)
@@ -48,3 +49,10 @@ add_executable(qr_resolver_test
     tests/resolver_test.cpp
 )
 target_link_libraries(qr_resolver_test PRIVATE qr_core)
+
+# Stands in for Dota when Checks tests the shared eye pairs.
+add_executable(qr_eyes_test
+    tests/eyes_test.cpp
+    src/eye_exporter.cpp
+)
+target_link_libraries(qr_eyes_test PRIVATE qr_core d3d11 dxgi)

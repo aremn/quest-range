@@ -2,50 +2,40 @@
 #include <cstddef>
 #include <cstdint>
 
+// Shared memory between Quest.exe and the DLL inside the isolated Dota copy. Quest/NativePoseBridge.cs mirrors it.
 namespace qr {
 
-inline constexpr wchar_t kPoseRingMappingName[] = L"Local\\QuestRangePoseRing_v1";
+inline constexpr wchar_t kPoseRingMappingName[] = L"Local\\QuestRangePoseRing_v2";
+inline constexpr wchar_t kPoseEventName[] = L"Local\\QuestRangePose_v2"; // Set after every new pose.
 inline constexpr uint32_t kPoseRingMagic = 0x51525052u; // 'QRPR'
-inline constexpr uint32_t kPoseRingVersion = 1u;
+inline constexpr uint32_t kPoseRingVersion = 2u;
 inline constexpr uint32_t kPoseRingSlots = 8u;
+inline constexpr uint32_t kEyePairSlots = 4u;
 
 enum PoseRingFlags : uint32_t {
-    kFlagActive = 1u << 0,          // First-person VR view is active (override camera)
-    kFlagStereoRequested = 1u << 1, // Request dual-eye stereo render (Stage 3+)
+    kFlagActive = 1u << 0, // First person is on: render both eyes from the poses below.
 };
 
 enum NativeActiveMode : uint32_t {
     kModePassive = 0,
     kModeObserve = 1,
-    kModeMonoOverride = 2,
     kModeStereo = 3,
 };
 
 struct EyeSlot {
-    float offsetDota[3]; // Eye translation from hero eye anchor in Dota units (x, y, z)
-    float anglesDeg[3];  // Source 2 QAngle (pitch, yaw, roll) in degrees
-    float tanLeft;       // OpenXR asymmetric FOV tangents
-    float tanRight;
-    float tanUp;
-    float tanDown;
+    float offsetDota[3]; // From the first-person camera that Panorama holds at the hero's eye, in Dota units.
+    float anglesDeg[3];  // Source 2 QAngle (pitch, yaw, roll).
 };
-static_assert(sizeof(EyeSlot) == 40, "EyeSlot layout must match C#");
+static_assert(sizeof(EyeSlot) == 24, "EyeSlot layout must match C#");
 
 struct PoseRingSlot {
     uint64_t frameId;
-    int64_t predictedDisplayTime;
     int64_t qpcPublished;
-    float ipdMeters;
-    uint32_t eyeMode;          // 0=off, 1=mono_center, 2=stereo_pair
-    float centerPitchDeg;      // Source 2 QAngle pitch (+down, -up)
-    float centerYawDeg;        // Source 2 QAngle yaw (0=+X east, 90=+Y north)
-    float centerRollDeg;       // Source 2 QAngle roll
-    float centerFovDeg;        // <= 0 keeps engine FOV
-    float headOffsetDota[3];   // 6DoF offset from hero eye anchor in Dota units
-    uint32_t reserved0;
+    float fovDeg; // Horizontal field of view of both eyes.
+    float aspect; // Tangent of the half width over tangent of the half height. Independent of the window shape.
     EyeSlot eyes[2];
 };
-static_assert(sizeof(PoseRingSlot) == 144, "PoseRingSlot layout must match C#");
+static_assert(sizeof(PoseRingSlot) == 72, "PoseRingSlot layout must match C#");
 
 struct PoseRingTelemetry {
     uint64_t lastConsumedFrameId;
@@ -54,25 +44,45 @@ struct PoseRingTelemetry {
     int64_t p95PoseToPresentUs;
     uint32_t presentCount;
     uint32_t activeMode;
-    uint32_t simTick;
-    uint32_t reserved[5];
+    uint32_t reserved[6];
 };
 static_assert(sizeof(PoseRingTelemetry) == 64, "PoseRingTelemetry layout must match C#");
+
+// The fence value is written before frameId. frameId 0 marks a slot that is being rewritten.
+struct EyePairSlot {
+    volatile uint64_t frameId;
+    volatile uint64_t fenceValue;
+};
+
+struct EyeExport {
+    volatile uint32_t generation; // Bumps after the handles below change.
+    uint32_t consumerPid;         // The process these handle values belong to.
+    uint32_t width;
+    uint32_t height;
+    uint64_t fence;
+    uint64_t textures[kEyePairSlots]; // R8G8B8A8_UNORM arrays of two: left, right.
+    EyePairSlot slots[kEyePairSlots];
+    volatile int32_t reading; // Written by Quest.exe: the slot it copies from, or -1.
+    uint32_t reserved[3];
+};
+static_assert(sizeof(EyeExport) == 136, "EyeExport layout must match C#");
 
 struct PoseRingBuffer {
     uint32_t magic;
     uint32_t version;
     uint32_t producerPid;
-    uint32_t flags;
+    volatile uint32_t flags;
     volatile int64_t writeSeq;
     volatile int64_t heartbeatQpc;
     int64_t qpcFreq;
     uint64_t reserved[3];
     PoseRingSlot slots[kPoseRingSlots];
     PoseRingTelemetry telemetry;
+    EyeExport eyes;
 };
 static_assert(offsetof(PoseRingBuffer, slots) == 64, "PoseRingBuffer header must be 64 bytes");
-static_assert(offsetof(PoseRingBuffer, telemetry) == 64 + 8 * 144, "Telemetry offset must match C#");
-static_assert(sizeof(PoseRingBuffer) == 1280, "PoseRingBuffer total size must match C#");
+static_assert(offsetof(PoseRingBuffer, telemetry) == 640, "Telemetry offset must match C#");
+static_assert(offsetof(PoseRingBuffer, eyes) == 704, "EyeExport offset must match C#");
+static_assert(sizeof(PoseRingBuffer) == 840, "PoseRingBuffer total size must match C#");
 
 } // namespace qr

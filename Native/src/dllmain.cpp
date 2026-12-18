@@ -17,7 +17,7 @@ DWORD WINAPI InitWorker(LPVOID) {
 
     qr::InitLog(logPath.wstring());
     qr::Logf("================================================================");
-    qr::Logf("Quest Range Native Stereo · Stage 1 (Observation Only via amd_ags_x64 proxy)");
+    qr::Logf("Quest Range Native Stereo (amd_ags_x64 proxy, isolated copy only)");
     qr::Logf("PID=%lu", static_cast<unsigned long>(GetCurrentProcessId()));
 
     qr::SafetyResult safety = qr::CheckProcessSafety();

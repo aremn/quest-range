@@ -1,0 +1,257 @@
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using System;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using QuestRange;
+using StereoKit;
+
+// The stereo path without a headset: camera math, shared eye pairs, and the live Dota copy.
+static unsafe class EyeChecks
+{
+    static void Check(bool ok, string name)
+    {
+        if (!ok) throw new Exception(name);
+        Console.WriteLine("PASS " + name);
+    }
+
+    static (Vec3 Forward, Vec3 Right, Vec3 Up) Axes(NativeEyeSlot eye)
+    {
+        // AngleVectors from the Source SDK.
+        float p = eye.PitchDeg * MathF.PI / 180, y = eye.YawDeg * MathF.PI / 180, r = eye.RollDeg * MathF.PI / 180;
+        float sp = MathF.Sin(p), cp = MathF.Cos(p), sy = MathF.Sin(y), cy = MathF.Cos(y), sr = MathF.Sin(r), cr = MathF.Cos(r);
+        return (new Vec3(cp * cy, cp * sy, -sp),
+            new Vec3(-sr * sp * cy + cr * sy, -sr * sp * sy - cr * cy, -sr * cp),
+            new Vec3(cr * sp * cy + sr * sy, cr * sp * sy - sr * cy, cr * cp));
+    }
+
+    public static void Math3D()
+    {
+        var look = new Look();
+        var head = new Pose(new Vec3(.3f, 1.6f, -.2f), Quat.Identity);
+        look.Enter(head, 0);
+        var ahead = look.Camera(head);
+        Check(Math.Abs(ahead.YawDeg - 90) < .01f && Math.Abs(ahead.PitchDeg) < .01f && Math.Abs(ahead.RollDeg) < .01f
+            && Math.Abs(ahead.OffsetX) + Math.Abs(ahead.OffsetY) + Math.Abs(ahead.OffsetZ) < .01f, "level head looks north from the hero's eye");
+        var right = look.Camera(new Pose(head.position + Vec3.Right * .032f, head.orientation));
+        Check(Math.Abs(right.OffsetX - .032f * Look.UnitsPerMeter) < .01f && Math.Abs(right.OffsetY) < .01f, "right eye is half an eye distance to the east");
+        Check(look.Camera(new Pose(head.position, Quat.FromAngles(-30, 0, 0))).PitchDeg is > 29.9f and < 30.1f, "looking down raises the pitch");
+        var random = new Random(7);
+        float worst = 0;
+        for (int i = 0; i < 500; i++)
+        {
+            float R(float span) => (random.NextSingle() - .5f) * span;
+            look.Enter(new Pose(Vec3.Zero, Quat.FromAngles(R(60), R(360), 0)), R(720));
+            var pose = new Pose(Vec3.Zero, Quat.FromAngles(R(160), R(360), R(160)));
+            var (f, rt, u) = Axes(look.Camera(pose));
+            foreach (var (got, want) in new[] { (f, pose.Forward), (rt, pose.Right), (u, pose.Up) })
+                worst = Math.Max(worst, (got - look.ToDota(want) / Look.UnitsPerMeter).Magnitude);
+        }
+        Check(worst < .002f, $"any head rotation survives the Source 2 angles, worst error {worst:F4}");
+        var (x, y) = WorldLayer.Cover([(-.9f, .75f, .8f, -.95f), (-.75f, .9f, .8f, -.95f)]);
+        Check(Math.Abs(x - MathF.Tan(.9f)) < 1e-4 && Math.Abs(y - MathF.Tan(.95f)) < 1e-4, "one frustum covers both eyes");
+        Check(WorldLayer.Layout is [64, 40, 64, 24, 96, 48], "OpenXR layouts: " + string.Join(" ", WorldLayer.Layout));
+        using var bridge = new NativePoseBridge("_test");
+        Check(!bridge.Hooked && bridge.Publish(ahead, right, 100, 1) == 1 && bridge.Publish(ahead, right, 100, 1) == 2, "poses are numbered from one");
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct Desc { public uint Width, Height, Mips, Array, Format, Samples, Quality, Usage, Bind, Cpu, Misc; }
+    [StructLayout(LayoutKind.Sequential)]
+    struct Mapped { public nint Data; public uint Row, Depth; }
+
+    // Copies a rectangle of one eye to the CPU as RGBA.
+    static byte[] Read(nint texture, int eye, int x, int y, int w, int h)
+    {
+        nint device = Backend.D3D11.D3DDevice, context = Capture.ImmediateContext();
+        var desc = new Desc { Width = (uint)w, Height = (uint)h, Mips = 1, Array = 1, Format = 28, Samples = 1, Usage = 3, Cpu = 0x20000 };
+        nint staging = 0;
+        Marshal.ThrowExceptionForHR(((delegate* unmanaged[Stdcall]<nint, Desc*, nint, nint*, int>)(*(nint**)device)[5])(device, &desc, 0, &staging));
+        try
+        {
+            int* box = stackalloc int[] { x, y, 0, x + w, y + h, 1 };
+            ((delegate* unmanaged[Stdcall]<nint, nint, uint, uint, uint, uint, nint, uint, int*, void>)(*(nint**)context)[46])
+                (context, staging, 0, 0, 0, 0, texture, (uint)eye, box);
+            Mapped mapped;
+            Marshal.ThrowExceptionForHR(((delegate* unmanaged[Stdcall]<nint, nint, uint, uint, uint, Mapped*, int>)(*(nint**)context)[14])
+                (context, staging, 0, 1, 0, &mapped));
+            var pixels = new byte[w * h * 4];
+            for (int row = 0; row < h; row++) Marshal.Copy(mapped.Data + row * (int)mapped.Row, pixels, row * w * 4, w * 4);
+            ((delegate* unmanaged[Stdcall]<nint, nint, uint, void>)(*(nint**)context)[15])(context, staging, 0);
+            return pixels;
+        }
+        finally
+        {
+            Marshal.Release(staging);
+            Marshal.Release(context);
+        }
+    }
+
+    static void Offscreen(Action action)
+    {
+        Check(SK.Initialize(new SKSettings { appName = "Eye checks", mode = AppMode.Offscreen,
+            noFlatscreenFallback = true, logFilter = LogLevel.Warning }), "D3D11");
+        try { action(); }
+        finally { SK.Shutdown(); }
+    }
+
+    // A stand-in process shares pairs whose color is their frame id, under GPU load.
+    public static void Transport(string standIn) => Offscreen(() =>
+    {
+        using var bridge = new NativePoseBridge();
+        using var pairs = new EyePairs(bridge, Backend.D3D11.D3DDevice);
+        using var game = Process.Start(new ProcessStartInfo(Path.GetFullPath(standIn), "6") { RedirectStandardOutput = true, UseShellExecute = false })!;
+        var clock = Stopwatch.StartNew();
+        ulong last = 0, sent = 0;
+        int taken = 0, wrong = 0;
+        var delays = new List<double>();
+        var sentAt = new Dictionary<ulong, double>();
+        double next = 0;
+        // Look for pairs all the time: a reader that ignores the fence then catches the GPU in the middle of a pair.
+        while (clock.Elapsed.TotalSeconds < 4)
+        {
+            double now = clock.Elapsed.TotalMilliseconds;
+            if (now >= next)
+            {
+                sent = bridge.Publish(default, default, 100, 1);
+                sentAt[sent] = now;
+                next = now + 11;
+            }
+            if (!pairs.TryTake(last, out nint texture, out ulong id)) continue;
+            taken++;
+            delays.Add(clock.Elapsed.TotalMilliseconds - sentAt[id]);
+            if (id <= last) wrong++;
+            last = id;
+            for (int eye = 0; eye < 2; eye++)
+            {
+                var pixel = Read(texture, eye, 320, 240, 1, 1);
+                if (pixel[0] != (byte)id || pixel[1] != (byte)(id >> 8) || pixel[2] != (eye == 1 ? 255 : 0)) wrong++;
+            }
+        }
+        bridge.Idle();
+        game.WaitForExit(5000);
+        delays.Sort();
+        Console.WriteLine($"     sent {sent}, taken {taken}, wrong {wrong}, pose to pair p50 {delays.ElementAtOrDefault(delays.Count / 2):F1} ms, game {game.StandardOutput.ReadToEnd().Trim()}");
+        Check(bridge.Hooked && pairs.Width == 640 && pairs.Height == 480, "the game answers and shares its eye size");
+        Check(taken > 100 && wrong == 0, "every pair shows the pose it is labelled with");
+    });
+
+    static void Save(string path, byte[] rgba, int width, int height)
+    {
+        using var file = new BinaryWriter(File.Create(path));
+        file.Write("BM"u8);
+        file.Write(54 + rgba.Length); file.Write(0); file.Write(54);
+        file.Write(40); file.Write(width); file.Write(-height); file.Write((short)1); file.Write((short)32);
+        file.Write(new byte[24]);
+        for (int i = 0; i < rgba.Length; i += 4) file.Write((ReadOnlySpan<byte>)[rgba[i + 2], rgba[i + 1], rgba[i], 255]);
+    }
+
+    static float[] Gray(byte[] rgba) => Enumerable.Range(0, rgba.Length / 4).Select(i => rgba[i * 4] * .3f + rgba[i * 4 + 1] * .6f + rgba[i * 4 + 2] * .1f).ToArray();
+
+    // Pixels that the center of a moved to in b, searched along one axis.
+    static float Shift(float[] a, float[] b, int size, bool vertical, int reach)
+    {
+        int half = size / 6, middle = size / 2;
+        var cost = new double[2 * reach + 1];
+        for (int s = -reach; s <= reach; s++)
+            for (int y = middle - half; y < middle + half; y += 2)
+                for (int x = middle - half; x < middle + half; x += 2)
+                    cost[s + reach] += Math.Abs(a[y * size + x] - b[(vertical ? y + s : y) * size + (vertical ? x : x + s)]);
+        int best = Array.IndexOf(cost, cost.Min());
+        if (best == 0 || best == 2 * reach) return best - reach;
+        double l = cost[best - 1], c = cost[best], r = cost[best + 1];
+        return (float)(best - reach + (l - r) / (2 * (l - 2 * c + r)));
+    }
+
+    // The isolated Dota copy must be on the map. Checks the field of view, the labels of the pairs, and the rate.
+    public static void Live(string folder) => Offscreen(() =>
+    {
+        Directory.CreateDirectory(folder);
+        using var link = new Workshop();
+        var state = link.ConnectAddon();
+        if (!state.Eye) link.Send("view");
+        var wait = Stopwatch.StartNew();
+        while (link.Poll() is not { Eye: true } && wait.Elapsed.TotalSeconds < 5) Thread.Sleep(50);
+        Thread.Sleep(1000);
+        using var bridge = new NativePoseBridge();
+        using var pairs = new EyePairs(bridge, Backend.D3D11.D3DDevice);
+        const float tanX = 1.25f, tanY = 1.15f, half = .032f * Look.UnitsPerMeter;
+        ulong last = 0;
+
+        ulong Send(float yaw, float pitch)
+        {
+            float a = yaw * MathF.PI / 180;
+            var left = new NativeEyeSlot { OffsetX = -MathF.Sin(a) * half, OffsetY = MathF.Cos(a) * half, PitchDeg = pitch, YawDeg = yaw };
+            var right = left with { OffsetX = -left.OffsetX, OffsetY = -left.OffsetY };
+            return bridge.Publish(left, right, 2 * MathF.Atan(tanX) * 180 / MathF.PI, tanX / tanY);
+        }
+
+        // Runs poses at 90 Hz and hands every new pair to the callback.
+        void Run(double seconds, Func<ulong, (float Yaw, float Pitch)> pose, Action<ulong, nint> seen)
+        {
+            ulong first = 0;
+            var clock = Stopwatch.StartNew();
+            long next = 0;
+            ulong n = last + 1;
+            while (clock.Elapsed.TotalSeconds < seconds)
+            {
+                while (clock.Elapsed.TotalMilliseconds < next * 1000.0 / 90) Thread.Sleep(0);
+                next++;
+                _ = link.Poll();
+                n = Send(pose(n + 1).Yaw, pose(n + 1).Pitch);
+                if (first == 0) first = n;
+                if (pairs.TryTake(Math.Max(last, first - 1), out nint texture, out ulong id)) { last = id; seen(id, texture); }
+            }
+        }
+
+        const int size = 480;
+        float[] Center(nint texture, int eye) => Gray(Read(texture, eye, (pairs.Width - size) / 2, (pairs.Height - size) / 2, size, size));
+        (float[] Left, float[] Right) Hold(float yaw, float pitch, string? name = null)
+        {
+            (float[], float[]) result = ([], []);
+            Run(1, _ => (yaw, pitch), (_, texture) =>
+            {
+                result = (Center(texture, 0), Center(texture, 1));
+                if (name == null) return;
+                Save(Path.Combine(folder, name + "-left.bmp"), Read(texture, 0, 0, 0, pairs.Width, pairs.Height), pairs.Width, pairs.Height);
+                Save(Path.Combine(folder, name + "-right.bmp"), Read(texture, 1, 0, 0, pairs.Width, pairs.Height), pairs.Width, pairs.Height);
+                name = null;
+            });
+            Check(result.Item1.Length > 0, $"pairs arrive at yaw {yaw} pitch {pitch}");
+            return result;
+        }
+
+        var still = Hold(45, 12, "world");
+        Console.WriteLine($"     eye {pairs.Width}x{pairs.Height}");
+        // Turning left moves the picture right. Looking down moves it up.
+        float turned = Shift(still.Left, Hold(48, 12).Left, size, false, 90), tilted = Shift(still.Left, Hold(45, 15).Left, size, true, 90);
+        float wantX = pairs.Width / 2f / tanX * MathF.Tan(3 * MathF.PI / 180), wantY = -pairs.Height / 2f / tanY * MathF.Tan(3 * MathF.PI / 180);
+        Console.WriteLine($"     3 degrees of yaw: {turned:F1} px, expected {wantX:F1}. Pitch: {tilted:F1} px, expected {wantY:F1}");
+        Check(Math.Abs(turned - wantX) < 2.5f && Math.Abs(tilted - wantY) < 2.5f, "the game renders the requested field of view");
+
+        // Odd and even poses look in different directions. A pair with a neighbor's label shows the wrong one.
+        var other = Hold(75, 12);
+        int count = 0, wrong = 0;
+        var gaps = new List<double>();
+        var stamp = Stopwatch.StartNew();
+        static double Distance(float[] a, float[] b) => a.Zip(b, (p, q) => Math.Abs(p - q)).Average();
+        Run(5, n => (n % 2 == 0 ? 45 : 75, 12), (id, texture) =>
+        {
+            gaps.Add(stamp.Elapsed.TotalMilliseconds);
+            stamp.Restart();
+            var seen = Center(texture, 0);
+            bool even = Distance(seen, still.Left) < Distance(seen, other.Left);
+            count++;
+            if (count > 5 && even != (id % 2 == 0)) wrong++;
+        });
+        gaps.Sort();
+        var telemetry = bridge.Telemetry;
+        Console.WriteLine($"     {count} pairs in 5 s, {wrong} mislabelled, gap p50 {gaps[gaps.Count / 2]:F1} ms p95 {gaps[gaps.Count * 95 / 100]:F1} ms, pose to present p50 {telemetry.P50PoseToPresentUs / 1000.0:F1} ms p95 {telemetry.P95PoseToPresentUs / 1000.0:F1} ms");
+        Check(count > 100 && wrong == 0, "every live pair shows the pose it is labelled with");
+        bridge.Idle();
+        link.Send("view");
+        Thread.Sleep(200);
+    });
+}

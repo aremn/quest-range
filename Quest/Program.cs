@@ -134,6 +134,7 @@ static class Program
         }
         finally
         {
+            stage?.Dispose();
             screen?.Dispose();
             link?.Dispose();
             SK.Shutdown();

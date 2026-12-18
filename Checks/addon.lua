@@ -74,8 +74,10 @@ function FindUnitsInRadius(team, origin, _, radius)
     return enemies
 end
 -- Blade points relative to the eye, 140 units above the hero: hilt and tip of the last frame, then this one.
+local lean = { 0, 0, 0 } -- how far the headset moved the eye
 local function blade(swing, ...)
     local args = { ... }
+    for _, v in ipairs(lean) do args[#args+1] = v end
     for i, v in ipairs(args) do args[i] = tostring(v) end
     cmd(nil, "blade", tostring(swing), unpack(args))
 end
@@ -190,6 +192,18 @@ time=22
 -- Blade held high: its points cover the sky above the creep.
 blade(5, 40, 30, 30, 90, 100, 60, -40, 30, 30, -90, 100, 60)
 assert(hits == 5)
+-- The same blade seen by a player who crouched covers the creep, because the eye is lower.
+lean = { 0, 0, 400.5 }
+across(50, -30)
+assert(hits == 5, "lean out of bounds ignored")
+lean = { 0, 0, -110 }
+enemies = {}
+blade(51, 40, 30, 30, 90, 100, 60, -40, 30, 30, -90, 100, 60)
+assert(hits == 5)
+enemies = { ahead }
+blade(51, 40, 30, 30, 90, 100, 60, -40, 30, 30, -90, 100, 60)
+assert(hits == 6, "crouching lowers the eye")
+lean, hits, time = { 0, 0, 0 }, 5, 24
 -- Sweeping over a creep far down the lane: seen, but out of reach, and does not spoil hitting a close enemy in the same swing.
 enemies = { far }
 across(6, -15)
@@ -197,7 +211,7 @@ assert(hits == 5 and printed:match("Free Range 0$"), printed)
 enemies = { ahead, far }
 across(6, -30)
 assert(hits == 6 and struck == ahead and printed:match("Free Attack 0$"), "out-of-range cover does not consume the swing")
-time = 24
+time = 26
 enemies = { unit(0, 120, true), far }
 across(7, -30)
 assert(hits == 6, "invulnerable skipped")

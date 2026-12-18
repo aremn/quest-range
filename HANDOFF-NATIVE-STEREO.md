@@ -132,10 +132,28 @@ Quest.exe: OpenSharedResource1 → копия в свой XrSwapchain →
     - Far BG (горизонт/вода): `dx = -1 px, dy = 0 px`
     - Явное различие окклюзии (синий факел за флагом перекрыт в левом глазу и открыт в правом), `dy = 0 px` на всех слоях, **0 HUD**, **170 FPS (`dt_ms p50 = 5,89 мс, p95 = 8,58 мс`)** на RTX 4060, 0 крашей.
 
-## Следующий шаг — Этап 4 (асимметричный OpenXR FOV) и Этап 5 (Zero-Copy Shared D3D11 + OpenXR Layer)
+- **Этапы 4 и 5 · КОД ГОТОВ, ПРОВЕРЕН ТОЛЬКО БЕЗ ДОТЫ И ШЛЕМА.** В самой игре этот код ещё не запускался. Описания протокола v1, `PublishMono/PublishStereo`, `--stage2-live`, `--stage3-live`, BMP и depth-копий выше относятся к истории: этот код удалён.
+  - **Проекция (`Quest/WorldLayer.cs`, `Cover`):** off-center не понадобился. Оба глаза рендерятся одним симметричным фрустумом, который накрывает асимметричный FOV обоих глаз; в `CViewSetup` пишутся `fov` (`+0x498`) и `aspect` (`+0x4d4`), и слой OpenXR подаётся ровно с этим FOV. Цена — лишние пиксели по краям; subrect `+0x170` можно добавить позже как оптимизацию.
+  - **Позы:** `xrLocateViews` на два кадра вперёд, `Look.Camera` переводит позу каждого глаза в origin + QAngle (pitch, yaw, roll, сдвиг головы). IPD берётся из рантайма.
+  - **Протокол v2 (`pose_ring.hpp` ↔ `NativePoseBridge.cs`, 840 байт):** `Local\QuestRangePoseRing_v2` + событие `Local\QuestRangePose_v2`. DLL ждёт свежую позу до 20 мс, поэтому Дота рисует одну пару на кадр шлема.
+  - **Передача (`eye_exporter.cpp` → `EyePairs.cs`):** 4 слота `Texture2DArray[2]` + общий `ID3D11Fence`, NT-хэндлы дублируются в процесс `Quest.exe`. Клиент берёт новейшую пару, которую GPU уже закончил, и никогда не ждёт игру.
+  - **Привязка пары к позе:** main thread кладёт frameId в очередь, render thread забирает его в начале второго прохода мира. Это предположение, его проверяет `--stereo-live` (чётные и нечётные кадры смотрят в разные стороны).
+  - **Подача:** свой swapchain (`R8G8B8A8_UNORM_SRGB`, 2 слоя) и `XrCompositionLayerProjection` с `sortOrder = -1` под слоем StereoKit с прозрачным фоном. Руки рисуются всегда поверх мира.
+  - **Меч:** команда `blade` получила 3 числа — сдвиг головы от глаза героя (16 аргументов). Старый `Quest.exe` с новым Lua не бьёт, и наоборот.
+  - **Карта (вид сверху) и обычная Дота без DLL** работают по-старому через WGC.
+  - Офлайн-проверки: `Checks` 71 PASS, `qr_resolver_test` 16 PASS, Lua PASS, Panorama PASS. `Checks --eyes out/native-build/Release/qr_eyes_test.exe`: процесс-двойник Доты под нагрузкой GPU, 279 пар, 0 с чужой позой; с отключённой проверкой fence тот же тест падает. Размеры структур OpenXR сверены с `sizeof` из `openxr.h`.
 
-- **Этап 4:** пробросить реальные OpenXR тангенсы (`tanLeft/Right/Up/Down`) и позы обоих глаз из `Quest.exe` (`xrLocateViews`) через `EyeSlot` в `HookRenderCameraBuilder` (`0x251730`), сконвертировать в `subrectLeft/Bottom/Right/Top` (off-center NDC frustum `+0x170..+0x17c`) и проверить, что culling/тени/частицы совпадают.
-- **Этап 5:** создать `g_eyeColorTex[0..1]` с `D3D11_RESOURCE_MISC_SHARED_NTHANDLE | D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX` (или `ID3D11Fence`), передать в `Quest.exe`, открыть через `ID3D11Device1::OpenSharedResource1`, скопировать в собственный `XrSwapchain` и подать `XrCompositionLayerProjection` через `Backend.OpenXR.AddCompositionLayer(..., sortOrder: -1)` под 3D-руками StereoKit (с alpha clear).
+## Следующий шаг — живая проверка этапов 4 и 5
+
+**Стоп:** копия 18 декабря уже запускалась с хуком под старым аккаунтом владельца (нарушение правила 4). Не запускать её, пока владелец не войдёт в Steam под отдельным аккаунтом и не подтвердит это в чате.
+
+1. `Native/Deploy-ToCopy.ps1` (кладёт DLL и свежий Lua в копию), затем `out/dota-copy/Launch-Copy.ps1 -CustomGame` (окно 1344×1344, один глаз = одно окно).
+2. Когда герой на карте: `Checks --stereo-live out/stereo-live`. Проверяет FOV по сдвигу картинки, привязку пар к позам, частоту и задержку; сохраняет BMP обоих глаз.
+3. Если FOV не совпал — `aspect` `+0x4d4` может не влиять на матрицу проекции, тогда смотреть `CRenderCameraBuilder`. Если пары перепутаны — порядок очереди в `StartWorldPass`.
+4. Обычный `Quest.exe` в шлеме. Смотреть: мир стоит на месте при повороте и наклоне головы, цвет (sRGB), руки поверх мира, чёрные края, полоски здоровья (Panorama в глаза не попадает, этап 6).
+5. Ярлык «в один клик» для стерео — после успешного прогона.
+
+Не пушить и не публиковать: ветка `codex/vr-hands` живёт только локально.
 
 ---
 

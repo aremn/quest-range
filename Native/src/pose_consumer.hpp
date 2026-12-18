@@ -4,7 +4,7 @@
 
 namespace qr {
 
-// Lock-free consumer for Local\QuestRangePoseRing_v1 (written by Quest.exe).
+// Reads head poses that Quest.exe publishes in shared memory.
 class PoseRingConsumer {
 public:
     PoseRingConsumer() = default;
@@ -13,13 +13,17 @@ public:
     PoseRingConsumer(const PoseRingConsumer&) = delete;
     PoseRingConsumer& operator=(const PoseRingConsumer&) = delete;
 
-    // Attempts to open the named shared memory (throttled retry) and read the latest fresh pose.
-    // Returns false if Quest.exe is not running, VR eye mode is inactive, or heartbeat is stale (>500 ms).
+    // The newest pose. False without Quest.exe, outside first person, or after 500 ms without a heartbeat.
     bool TryReadLatest(PoseRingSlot& outSlot, int64_t nowQpc, int64_t qpcFreq);
 
-    // Publishes pose->Present latency telemetry back into shared memory.
+    // The newest pose, waiting up to timeoutMs for one after lastFrameId. This paces the game to the headset:
+    // one stereo pair per headset frame, with the pose taken right before the views are built.
+    bool WaitForPose(PoseRingSlot& outSlot, uint64_t lastFrameId, uint32_t timeoutMs, int64_t qpcFreq);
+
     void WriteTelemetry(uint64_t consumedFrameId, int64_t lastUs, int64_t p50Us, int64_t p95Us,
         uint32_t presentCount, NativeActiveMode mode);
+
+    PoseRingBuffer* Ring() const { return view_; }
 
     void Close();
 
@@ -27,6 +31,7 @@ private:
     bool EnsureMapped(int64_t nowQpc, int64_t qpcFreq);
 
     void* mapping_ = nullptr;
+    void* event_ = nullptr;
     PoseRingBuffer* view_ = nullptr;
     int64_t lastRetryQpc_ = 0;
 };

@@ -18,6 +18,10 @@ void PoseRingConsumer::Close() {
         CloseHandle(static_cast<HANDLE>(mapping_));
         mapping_ = nullptr;
     }
+    if (event_) {
+        CloseHandle(static_cast<HANDLE>(event_));
+        event_ = nullptr;
+    }
 }
 
 bool PoseRingConsumer::EnsureMapped(int64_t nowQpc, int64_t qpcFreq) {
@@ -27,16 +31,18 @@ bool PoseRingConsumer::EnsureMapped(int64_t nowQpc, int64_t qpcFreq) {
     }
     lastRetryQpc_ = nowQpc;
 
-    HANDLE h = OpenFileMappingW(FILE_MAP_ALL_ACCESS, FALSE, kPoseRingMappingName);
-    if (!h) return false;
-
-    void* p = MapViewOfFile(h, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(PoseRingBuffer));
-    if (!p) {
-        CloseHandle(h);
+    HANDLE mapping = OpenFileMappingW(FILE_MAP_ALL_ACCESS, FALSE, kPoseRingMappingName);
+    if (!mapping) return false;
+    HANDLE event = OpenEventW(SYNCHRONIZE, FALSE, kPoseEventName);
+    void* view = event ? MapViewOfFile(mapping, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(PoseRingBuffer)) : nullptr;
+    if (!view) {
+        if (event) CloseHandle(event);
+        CloseHandle(mapping);
         return false;
     }
-    mapping_ = h;
-    view_ = static_cast<PoseRingBuffer*>(p);
+    mapping_ = mapping;
+    event_ = event;
+    view_ = static_cast<PoseRingBuffer*>(view);
     return true;
 }
 
@@ -46,12 +52,9 @@ bool PoseRingConsumer::TryReadLatest(PoseRingSlot& outSlot, int64_t nowQpc, int6
     if (view_->magic != kPoseRingMagic || view_->version != kPoseRingVersion) return false;
     if ((view_->flags & kFlagActive) == 0) return false;
 
-    // Staleness guard: fall back to native Dota camera if producer stalled > 500 ms.
-    int64_t hb = view_->heartbeatQpc;
+    int64_t heartbeat = view_->heartbeatQpc;
     int64_t freq = view_->qpcFreq > 0 ? view_->qpcFreq : qpcFreq;
-    if (freq > 0 && hb > 0 && (nowQpc - hb) * 2 > freq) {
-        return false;
-    }
+    if (freq > 0 && heartbeat > 0 && (nowQpc - heartbeat) * 2 > freq) return false;
 
     for (int attempt = 0; attempt < 4; ++attempt) {
         int64_t seq1 = view_->writeSeq;
@@ -60,12 +63,22 @@ bool PoseRingConsumer::TryReadLatest(PoseRingSlot& outSlot, int64_t nowQpc, int6
         const PoseRingSlot& src = view_->slots[static_cast<size_t>(seq1) & (kPoseRingSlots - 1)];
         std::memcpy(&outSlot, &src, sizeof(PoseRingSlot));
         std::atomic_thread_fence(std::memory_order_acquire);
-        int64_t seq2 = view_->writeSeq;
-        if (seq1 == seq2 && outSlot.eyeMode != 0) {
-            return true;
-        }
+        if (view_->writeSeq == seq1) return true;
     }
     return false;
+}
+
+bool PoseRingConsumer::WaitForPose(PoseRingSlot& outSlot, uint64_t lastFrameId, uint32_t timeoutMs, int64_t qpcFreq) {
+    const uint64_t deadline = GetTickCount64() + timeoutMs;
+    while (true) {
+        LARGE_INTEGER now{};
+        QueryPerformanceCounter(&now);
+        if (!TryReadLatest(outSlot, now.QuadPart, qpcFreq)) return false;
+        uint64_t tick = GetTickCount64();
+        // After the deadline the last pose repeats, so a stalled headset loop never freezes the game.
+        if (outSlot.frameId != lastFrameId || tick >= deadline) return true;
+        WaitForSingleObject(static_cast<HANDLE>(event_), static_cast<DWORD>(deadline - tick));
+    }
 }
 
 void PoseRingConsumer::WriteTelemetry(uint64_t consumedFrameId, int64_t lastUs, int64_t p50Us, int64_t p95Us,
