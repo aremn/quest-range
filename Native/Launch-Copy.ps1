@@ -13,7 +13,7 @@ if ($copy -match 'steamapps' -or !(Test-Path -LiteralPath "$copy\.qr_isolated_co
 if (Get-Process dota2, Quest -ErrorAction SilentlyContinue) { throw 'Dota or Quest already running' }
 $bin = Join-Path $copy 'game\bin\win64'
 $arguments = @('-tools', '-addon', 'quest_range', '-insecure', '-dx11', '-novid', '-condebug',
-    '-windowed', '-w', '1664', '-h', '1664', '+engine_no_focus_sleep', '0', '+fog_enable', '0',
+    '-windowed', '-w', '1664', '-h', '1664', '+engine_no_focus_sleep', '0', '+fog_enable', '0', '+r_farz', '5000',
     '+dota_launch_custom_game', 'quest_range', 'dota')
 if ($Client) {
     $Client = (Resolve-Path -LiteralPath $Client).Path

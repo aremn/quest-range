@@ -38,7 +38,7 @@ sealed class Stage : IDisposable
     readonly float aspect;
     Panel panel;
     readonly Walk walk = new();
-    bool pressed, turning, eye, entered;
+    bool pressed, turning, eye, entered, inspecting;
     static readonly Color Background = new(.006f, .012f, .025f);
     static readonly Color32 Gold = new(255, 190, 77, 255);
     static readonly Color32 Cyan = new(66, 243, 222, 255);
@@ -310,7 +310,16 @@ sealed class Stage : IDisposable
             capture.Focus();
             link.Send("view");
         }
-        if (tracked)
+        bool stereo = eye && bridge.Hooked;
+        bool inspect = stereo && entered && tracked && left.IsX1Pressed && !toggleView;
+        if (inspect != inspecting)
+        {
+            inspecting = inspect;
+            ResetHands();
+            Move(Vec2.Zero);
+            Console.WriteLine(inspect ? "Stereo check: hands only" : "Stereo check: world restored");
+        }
+        if (tracked && !inspect)
         {
             var turn = Stick(right);
             if (eye && !turning && Math.Abs(turn.x) > .7f)
@@ -320,14 +329,21 @@ sealed class Stage : IDisposable
             }
             if (Math.Abs(turn.x) < .3f) turning = false;
         }
-        // The isolated Dota copy renders both eyes itself. The regular game is captured as a flat image.
-        bool stereo = eye && bridge.Hooked;
         if (stereo && entered && !toggleView) (world ??= new WorldLayer(bridge)).Publish(look);
         else bridge.Idle();
         // Walking and health bars use the Panorama camera in both cases.
         // Send the current head pose before WGC's synchronous D3D11 Map can stall this thread.
         if (eye && entered && !toggleView && look.Step(head.Forward, Time.Total) is string command) link.Send(command);
         Renderer.ClearColor = Background;
+        if (inspect)
+        {
+            // Same meshes and controller poses, with no Dota layer or attack commands.
+            rig?.Hands(left.pose, right.pose, head);
+            if (state.Kind == Kind.Bow) rig!.Bow(left.pose, null, false);
+            else if (rig != null) rig.Sword(right.pose);
+            else DrawSword(right.pose);
+            return;
+        }
         if (!stereo)
         {
             capture.Update();
