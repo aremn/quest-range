@@ -76,6 +76,14 @@ static class Checks
             && (attack with { Lock = "Disarmed" }).Label(3000) == "DISARMED"
             && (attack with { Result = "Miss" }).Label(3000) == "NO TARGET", "pause and rejected attacks");
         Check(Stage.Stick(new Controller { stick = new Vec2(.8f, .5f) }) is { x: -.8f, y: .5f }, "stick X mirrored, Y kept");
+        var walk = new Stage.Walk();
+        var forward = new Vec2(0, 1);
+        Check(walk.Step(forward, 0) == "move 0.0000 1.0000" && walk.Step(new Vec2(.01f, 1), .01) == null,
+            "walk starts immediately and ignores stick jitter");
+        Check(walk.Step(new Vec2(0, -1), .02) == "move 0.0000 -1.0000", "reverse before next movement tick");
+        Check(walk.Step(Vec2.Zero, .03) == "stop" && walk.Step(Vec2.Zero, .04) == null
+            && walk.Step(forward, .05) != null && walk.Step(forward, .13) == null && walk.Step(forward, .15) != null,
+            "stop once, restart immediately, then repeat held direction");
         TestLook();
         TestBlade();
         TestStamp();

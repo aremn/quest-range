@@ -30,8 +30,8 @@ sealed class Stage : IDisposable
     readonly Queue<Vec3> trail = new();
     readonly float aspect;
     Panel panel;
-    double moveAt;
-    bool moving, pressed, turning, eye, entered;
+    readonly Walk walk = new();
+    bool pressed, turning, eye, entered;
     static readonly Color Background = new(.006f, .012f, .025f);
     static readonly Color32 Gold = new(255, 190, 77, 255);
     static readonly Color32 Cyan = new(66, 243, 222, 255);
@@ -143,10 +143,31 @@ sealed class Stage : IDisposable
         trail.Clear();
     }
 
-    void StopMoving()
+    internal sealed class Walk
     {
-        if (moving) link.Send("stop");
-        moving = false;
+        Vec2 last;
+        double nextAt;
+
+        public string? Step(Vec2 stick, double now)
+        {
+            if (stick.Magnitude <= .2f)
+            {
+                if (last.Magnitude == 0) return null;
+                last = Vec2.Zero;
+                return "stop";
+            }
+            var dir = stick.Normalized;
+            // Repeat held input at 90 ms, but send a change of 45 degrees or more immediately.
+            if (now < nextAt && dir.x * last.x + dir.y * last.y > .707107f) return null;
+            last = dir;
+            nextAt = now + .09;
+            return Invariant($"move {dir.x:F4} {dir.y:F4}");
+        }
+    }
+
+    void Move(Vec2 stick)
+    {
+        if (walk.Step(stick, Time.Total) is string command) link.Send(command);
     }
 
     static string Status(State state, bool tracked, Phase phase)
@@ -272,7 +293,7 @@ sealed class Stage : IDisposable
         bool toggleView = right.IsTracked && right.IsX2JustPressed;
         if (toggleView)
         {
-            StopMoving();
+            Move(Vec2.Zero);
             capture.Focus();
             link.Send("view");
         }
@@ -300,7 +321,7 @@ sealed class Stage : IDisposable
             if (!capture.Ready)
             {
                 ResetHands();
-                StopMoving();
+                Move(Vec2.Zero);
                 return;
             }
         }
@@ -313,7 +334,7 @@ sealed class Stage : IDisposable
             {
                 Text.Add("WAITING FOR GAME    /    B  MAP", Matrix.TRS(head.position + head.Forward, facing, 1));
                 ResetHands();
-                StopMoving();
+                Move(Vec2.Zero);
                 return;
             }
             if (state.Kind == Kind.Bow) AttackMeter(state.Attack, head);
@@ -334,22 +355,11 @@ sealed class Stage : IDisposable
         {
             ResetHands();
             pressed = true;
-            StopMoving();
+            Move(Vec2.Zero);
             return;
         }
         if (eye && right.IsX1JustPressed) link.Send("rapid");
-        var walk = Stick(left);
-        if (walk.Magnitude > .2f)
-        {
-            if (Time.Total >= moveAt)
-            {
-                var dir = walk.Normalized;
-                link.Send(Invariant($"move {dir.x:F4} {dir.y:F4}"));
-                moving = true;
-                moveAt = Time.Total + .09;
-            }
-        }
-        else StopMoving();
+        Move(Stick(left));
 
         rig?.Hands(left.pose, right.pose, head);
         if (eye && state.Kind == Kind.Blade)
