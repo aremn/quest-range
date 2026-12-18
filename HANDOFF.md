@@ -1,10 +1,12 @@
 # Quest Range для Neon и Claude
 
-Рабочая ветка — `codex/quest-range`. Вид от первого лица переделан: моно-захват с позой камеры в каждом кадре вместо последовательных стерео-пар. [Старый ZIP со стерео-парами](https://github.com/aremn/quest-range/releases/tag/quest-stereo-541f7fd) собран из `541f7fd`. Свежий ZIP собирай `.\Pack.ps1`. Нужен доступ к приватному репозиторию.
+**Несколько агентов:** сначала прочитай [AGENTS.md](AGENTS.md), там ветки и порядок работы. Стабильная ветка — `codex/quest-range`, новая версия собирается в `codex/vr-hands` (3D-руки, меч, нативное стерео, влита `codex/vr-swing`).
+
+Вид от первого лица переделан: моно-захват с позой камеры в каждом кадре вместо последовательных стерео-пар. [Старый ZIP со стерео-парами](https://github.com/aremn/quest-range/releases/tag/quest-stereo-541f7fd) собран из `541f7fd`. Свежий ZIP собирай `.\Pack.ps1`. Нужен доступ к приватному репозиторию.
 
 ## Где работать
 
-- На этом ПК открой `$HOME\.codex\worktrees\5c40\Dota VR`. Свежая сборка — `out\Quest.exe` и `out\Quest-Range-Windows-x64.zip`. Ярлык «Quest Range» на рабочем столе владельца запускает `out\single\Quest.exe` (его пересобирает `.\Pack.ps1`), не держи клиент открытым во время упаковки. Локальная `main` в другом worktree устарела.
+- На этом ПК стабильная версия лежит в `$HOME\.codex\worktrees\5c40\Dota VR`, новая — в `$HOME\.codex\worktrees\6913\Dota VR`. Для своей задачи заведи отдельный worktree. Стабильная сборка — `out\Quest.exe` и `out\Quest-Range-Windows-x64.zip`. Ярлык «Quest Range» на рабочем столе владельца запускает `out\single\Quest.exe` (его пересобирает `.\Pack.ps1`), не держи клиент открытым во время упаковки. Локальная `main` в другом worktree устарела.
 - На другом ПК выполни `git clone -b codex/quest-range https://github.com/aremn/quest-range.git`. Из корня проекта запусти `.\Pack.ps1` в PowerShell с .NET 9 SDK. Результат — `out\Quest-Range-Windows-x64.zip`. Пересобирай после изменений Lua, JS или XML, они встроены в EXE.
 - Windows 11 x64 22H2+, Steam, Dota 2 и Workshop Tools DLC. На этом ПК Quest 2 подключался через Steam Link, активный OpenXR — SteamVR. Установка описана в [agent.md](agent.md), управление в [START.txt](START.txt).
 
@@ -74,7 +76,7 @@
    - Прогони все 3 оффлайн-проверки: `dotnet run --project Checks -c Release -- --capture`, `bun test Checks/panorama.test.ts` и Lua (`uv run` с `lupa` на `Checks/addon.lua`).
    - Закрой клиент и Доту, собери релиз `.\Pack.ps1` (обновит и `out\single\Quest.exe` для ярлыка на рабочем столе, и `out\Quest-Range-Windows-x64.zip`).
    - При правках Lua/JS/XML обязательно выполни `.\out\single\Quest.exe --install` при закрытой Доте, затем перезапусти Доту и проверь вживую `--join`, `--probe`, `--pose` и `--view <папка>` (осмотри скриншоты глазами).
-   - Закоммить и запушь в `origin/codex/quest-range`.
+   - Закоммить и запушь в свою ветку, затем влей её в `codex/vr-hands`. В `codex/quest-range` попадает только то, что проверено в живой игре.
 
 4. **Следующие задачи после подтверждения комфорта в шлеме**:
    - Выпустить свежий GitHub Release с `out\Quest-Range-Windows-x64.zip` (заменив старый стерео-ZIP `quest-stereo-541f7fd`), проверить чистую распаковку на ПК друга по `START.txt` / `agent.md`.
