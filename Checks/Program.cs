@@ -263,7 +263,7 @@ static class Checks
         Check(look.Step(Vec3.Forward, .25) == "look 270.0 8.0", "refresh stationary gaze");
         Check(look.Step(new Vec3(-1, 0, -1), 1) == "look 315.0 8.0", "look left raises yaw");
         Check(look.Step(new Vec3(-1, 0, 0), 1.01) == null, "look rate limited");
-        foreach (int hz in new[] { 72, 90, 120 })
+        foreach (int hz in new[] { 72, 80, 90, 120 })
         {
             var moving = new Look();
             int sends = 0;
@@ -314,6 +314,7 @@ static class Checks
         bool Move(float speed) { at += Vec3.Right * speed * dt; return blade.Step(at, at + Vec3.Forward, dt, out _, out _); }
         Check(!Move(0) && !Move(1) && !Move(2), "slow motion ignored");
         Check(!Move(9) && !Move(.5f), "single tracking jump ignored");
+        Check(!Move(9) && !Move(-9) && !Move(0), "tracking spike and return cannot start a cut");
         Check(!Move(5) && Move(5) && blade.Id == 1 && Move(5) && Move(2) && blade.Id == 1, "swing holds one id");
         Check(!Move(.5f) && !Move(.2f) && !Move(5) && Move(5) && blade.Id == 2, "rest starts a new swing");
         Check(!Move(-5) && Move(-5) && blade.Id == 3, "fast return cut without a rest frame");

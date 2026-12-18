@@ -117,12 +117,15 @@ sealed class Look
     {
         Vec3 at = Offset(eye.position), forward = ToDota(eye.Forward), right = ToDota(eye.Right), up = ToDota(eye.Up);
         const float degrees = 180 / MathF.PI;
+        float horizontal = MathF.Sqrt(forward.x * forward.x + forward.y * forward.y);
+        // At the poles yaw and roll share an axis. Preserve the eye baseline with zero roll.
+        bool vertical = horizontal < UnitsPerMeter * 1e-5f;
         return new NativeEyeSlot
         {
             OffsetX = at.x, OffsetY = at.y, OffsetZ = at.z,
-            PitchDeg = MathF.Atan2(-forward.z, MathF.Sqrt(forward.x * forward.x + forward.y * forward.y)) * degrees,
-            YawDeg = MathF.Atan2(forward.y, forward.x) * degrees,
-            RollDeg = MathF.Atan2(-right.z, up.z) * degrees
+            PitchDeg = MathF.Atan2(-forward.z, horizontal) * degrees,
+            YawDeg = (vertical ? MathF.Atan2(right.x, -right.y) : MathF.Atan2(forward.y, forward.x)) * degrees,
+            RollDeg = vertical ? 0 : MathF.Atan2(-right.z, up.z) * degrees
         };
     }
 
@@ -205,7 +208,7 @@ sealed class Blade
         has = true;
         if (!had) return false;
         // A quick reversal can skip the slow frame between two cuts.
-        if (Active && speed >= Rest && Vec3.Dot(direction, delta.Normalized) < -.5f)
+        if ((Active || fast > 0) && speed >= Rest && Vec3.Dot(direction, delta.Normalized) < -.5f)
         {
             Active = false;
             fast = 0;

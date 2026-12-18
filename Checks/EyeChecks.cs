@@ -99,12 +99,18 @@ static unsafe class EyeChecks
         {
             float R(float span) => (random.NextSingle() - .5f) * span;
             look.Enter(new Pose(Vec3.Zero, Quat.FromAngles(R(60), R(360), 0)), R(720));
-            var pose = new Pose(Vec3.Zero, Quat.FromAngles(R(160), R(360), R(160)));
+            float pitch = i < 100 ? (i % 2 == 0 ? 90 : -90) : R(160);
+            var pose = new Pose(Vec3.Zero, Quat.FromAngles(pitch, R(360), R(160)));
             var (f, rt, u) = Axes(look.Camera(pose));
+            var leftEye = look.Camera(new Pose(-pose.Right * .032f, pose.orientation));
+            var rightEye = look.Camera(new Pose(pose.Right * .032f, pose.orientation));
+            var baseline = new Vec3(rightEye.OffsetX - leftEye.OffsetX, rightEye.OffsetY - leftEye.OffsetY,
+                rightEye.OffsetZ - leftEye.OffsetZ);
+            worst = Math.Max(worst, (baseline / (.064f * Look.UnitsPerMeter) - rt).Magnitude);
             foreach (var (got, want) in new[] { (f, pose.Forward), (rt, pose.Right), (u, pose.Up) })
                 worst = Math.Max(worst, (got - look.ToDota(want) / Look.UnitsPerMeter).Magnitude);
         }
-        Check(worst < .002f, $"any head rotation survives the Source 2 angles, worst error {worst:F4}");
+        Check(worst < .002f, $"head rotation and 64 mm eye baseline survive the Source 2 angles, worst error {worst:F4}");
         var (x, y) = WorldLayer.Cover([(-.9f, .75f, .8f, -.95f), (-.75f, .9f, .8f, -.95f)]);
         Check(Math.Abs(x - MathF.Tan(.9f)) < 1e-4 && Math.Abs(y - MathF.Tan(.95f)) < 1e-4, "one frustum covers both eyes");
         Check(WorldLayer.Layout is [64, 40, 64, 24, 96, 48], "OpenXR layouts: " + string.Join(" ", WorldLayer.Layout));
