@@ -1,5 +1,7 @@
 # Quest Range
 
+[Быстрый старт для Neon и Claude](HANDOFF.md) · [Проверенная сборка для Windows x64](https://github.com/aremn/quest-range/releases/tag/quest-stereo-541f7fd)
+
 **Installing from GitHub** — Open the cloned repository in Codex and ask it to “Build, install and verify Quest Range using AGENTS.md.” For a manual build, install the [.NET 9 SDK](https://dotnet.microsoft.com/download/dotnet/9.0), run `.\Pack.ps1` in PowerShell, and extract `out\Quest-Range-Windows-x64.zip`. Run `Quest Range.exe` with Steam running and the headset connected through Quest Link or Steam Link. Tactical view uses a fixed screen. Press B for experimental sequential stereo. The client requires two validated views from the local addon. Headset comfort and physical controls are unverified.
 
 Локальная кастомка Dota 2 на карте `dota` и клиент OpenXR для Quest Link или Steam Link. В тактическом виде игра на экране. По B Panorama по очереди сдвигает камеру влево и вправо у головы героя. Метка сверху кодирует глаз, номер пары и масштаб проекции. Клиент сверяет порядок кадров, интервал до 100 мс и горизонтальное смещение деталей сцены. Шейдер выводит каждый ракурс в свой глаз. Через 200 мс без подтверждённой пары появится WAITING FOR STEREO. Вернуться к карте можно кнопкой B.
