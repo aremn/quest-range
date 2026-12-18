@@ -56,6 +56,28 @@ static unsafe class EyeChecks
             ExpectLead(2 * period, "alternating misses");
             ExpectLead(0, "duplicate timestamp");
             ExpectLead(1_000_000_000, "long pause");
+            foreach (int stride in new[] { 2, 3, 4, 5 })
+            {
+                long worst = 0;
+                for (int i = 0; i < 60; i++)
+                {
+                    time += stride * period + (i % 2 == 0 ? 50_000 : -50_000);
+                    worst = Math.Max(worst, Math.Abs(clock.Predict(time) - time - 2 * period));
+                }
+                Check(worst == 0, $"{hz} Hz regular drops at {stride}T with jitter, worst error {worst} ns");
+            }
+        }
+
+        foreach (int hz in new[] { 120, 80, 90, 72 })
+        {
+            long period = 1_000_000_000 / hz;
+            long interval = (hz == 80 ? 3 : 2) * period;
+            clock.Predict(time += interval);
+            long lead = clock.Predict(time += interval) - time;
+            Check(lead == 2 * period, $"transitions to {hz} Hz while skipping frames");
+            clock.Predict(time += 25_000_000);
+            lead = clock.Predict(time += 25_000_000) - time;
+            Check(lead == 2 * period, $"ambiguous 25 ms preserves {hz} Hz");
         }
     }
 

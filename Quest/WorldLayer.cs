@@ -59,22 +59,37 @@ internal sealed unsafe class WorldLayer : IDisposable
 
     internal sealed class DisplayClock
     {
-        const long InitialPeriod = 11_111_111; // 90 Hz until two measured intervals agree
-        long lastTime, previous, period = InitialPeriod;
+        const long Second = 1_000_000_000;
+        long lastTime, previous, period = Second / 90;
+
+        // A display timestamp can advance by several refreshes. Only a unique
+        // Quest rate is evidence: 25 ms is both 2 ticks at 80 Hz and 3 at 120.
+        static long MatchPeriod(long step)
+        {
+            if (step <= 0 || step > 70_000_000) return 0; // Up to five 72 Hz refreshes plus rounding.
+            long match = 0;
+            ReadOnlySpan<int> rates = [72, 80, 90, 120];
+            foreach (int hz in rates)
+            {
+                long tick = Second / hz;
+                long count = (step + tick / 2) / tick;
+                if (count == 0 || Math.Abs(step - count * tick) > step / 100) continue;
+                if (match != 0) return 0;
+                match = tick;
+            }
+            return match;
+        }
 
         public long Predict(long time)
         {
-            long step = time - lastTime;
-            if (lastTime == 0 || step is <= 5_000_000 or >= 25_000_000) step = 0;
-            // Require two consecutive intervals within 1% before changing cadence.
-            // A missed refresh or a late frame followed by catch-up cannot set the period.
-            if (step != 0 && Math.Abs(step - previous) <= step / 100)
-                period = (step + previous) / 2;
-            previous = step;
+            long candidate = lastTime == 0 ? 0 : MatchPeriod(time - lastTime);
+            if (candidate != 0 && candidate == previous) period = candidate;
+            previous = candidate;
             lastTime = time;
             return time + 2 * period;
         }
     }
+
     double shownAt = Time.Total;
 
     public WorldLayer(NativePoseBridge bridge)
