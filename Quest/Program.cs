@@ -11,7 +11,7 @@ static class Program
     static int Main(string[] args)
     {
         Console.OutputEncoding = Encoding.UTF8;
-        bool interactive = args.Length == 0 && !Console.IsInputRedirected;
+        bool interactive = args.Length == 0 && !Console.IsInputRedirected && !Console.IsOutputRedirected;
         try
         {
             Console.WriteLine("QUEST RANGE   /   Dota 2 + Quest Link or Steam Link");
@@ -88,6 +88,8 @@ static class Program
             appName = "Quest Range", mode = AppMode.XR, noFlatscreenFallback = true,
             disableDesktopInputWindow = true, blendPreference = DisplayBlend.Opaque
         };
+        // The world layer has no depth. Keep the compositor from receiving depth for hands alone.
+        Backend.OpenXR.ExcludeExt("XR_KHR_composition_layer_depth");
         if (!SK.Initialize(settings)) throw new IOException("OpenXR unavailable. Connect Quest Link or Steam Link first.");
         // The headset shows progress while Dota loads, so the player can put it on right away.
         string waiting = "LOADING DOTA";

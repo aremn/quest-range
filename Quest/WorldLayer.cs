@@ -159,9 +159,15 @@ internal sealed unsafe class WorldLayer : IDisposable
         if (count != 2 || (state.Flags & 3) != 3) return; // Orientation and position are valid.
         var need = Cover([(eyes[0].Fov.Left, eyes[0].Fov.Right, eyes[0].Fov.Up, eyes[0].Fov.Down),
             (eyes[1].Fov.Left, eyes[1].Fov.Right, eyes[1].Fov.Up, eyes[1].Fov.Down)]);
-        ulong id = bridge.Publish(look.Camera(ToPose(eyes[0].Pose)), look.Camera(ToPose(eyes[1].Pose)),
-            need.X, need.Y);
-        if (first == 0) first = id;
+        var left = ToPose(eyes[0].Pose);
+        var right = ToPose(eyes[1].Pose);
+        ulong id = bridge.Publish(look.Camera(left), look.Camera(right), need.X, need.Y);
+        if (first == 0)
+        {
+            first = id;
+            var separation = (right.position - left.position) * 1000;
+            Console.WriteLine(FormattableString.Invariant($"OpenXR IPD {separation.Magnitude:F2} mm, rightward {Vec3.Dot(separation, left.Right):F2} mm, vertical {Vec3.Dot(separation, left.Up):F2} mm"));
+        }
         history[id % 64] = new Rendered
         {
             FrameId = id, Left = eyes[0].Pose, Right = eyes[1].Pose, Need = need
