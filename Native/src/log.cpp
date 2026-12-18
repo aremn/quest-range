@@ -1,5 +1,6 @@
 #include "log.hpp"
 #include <windows.h>
+#include <share.h>
 #include <cstdarg>
 #include <cstdio>
 #include <mutex>
@@ -17,10 +18,7 @@ void InitLog(const std::wstring& path) {
         fclose(g_logFile);
         g_logFile = nullptr;
     }
-    _wfopen_s(&g_logFile, path.c_str(), L"w, ccs=UTF-8");
-    if (g_logFile) {
-        setvbuf(g_logFile, nullptr, _IOLBF, 0);
-    }
+    g_logFile = _wfsopen(path.c_str(), L"w", _SH_DENYNO);
 }
 
 void Logf(const char* fmt, ...) {

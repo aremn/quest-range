@@ -1,7 +1,6 @@
 #include "hooks_observe.hpp"
 #include "log.hpp"
 #include "safety.hpp"
-#include "version_proxy.hpp"
 
 #include <windows.h>
 #include <filesystem>
@@ -18,7 +17,7 @@ DWORD WINAPI InitWorker(LPVOID) {
 
     qr::InitLog(logPath.wstring());
     qr::Logf("================================================================");
-    qr::Logf("Quest Range Native Stereo · Stage 1 (Observation Only)");
+    qr::Logf("Quest Range Native Stereo · Stage 1 (Observation Only via amd_ags_x64 proxy)");
     qr::Logf("PID=%lu", static_cast<unsigned long>(GetCurrentProcessId()));
 
     qr::SafetyResult safety = qr::CheckProcessSafety();
@@ -41,10 +40,6 @@ DWORD WINAPI InitWorker(LPVOID) {
 BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(hinst);
-        // Must bind real System32\version.dll exports synchronously before any caller uses them.
-        if (!qr::InitVersionProxy()) {
-            return FALSE;
-        }
         g_initThread = CreateThread(nullptr, 0, InitWorker, nullptr, 0, nullptr);
     } else if (reason == DLL_PROCESS_DETACH) {
         if (g_initThread) {
@@ -54,7 +49,6 @@ BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID) {
         }
         qr::RemoveObservationHooks();
         qr::CloseLog();
-        qr::ShutdownVersionProxy();
     }
     return TRUE;
 }

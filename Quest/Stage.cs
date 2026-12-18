@@ -12,6 +12,7 @@ sealed class Stage
     const long Fade = 450;
     readonly Workshop link;
     readonly Capture capture;
+    readonly NativePoseBridge? nativePose;
     readonly Material map = Material.Unlit.Copy();
     readonly Dictionary<Tex, Material> views = [];
     readonly Mesh plane, bladeMesh = BuildBladeMesh();
@@ -91,6 +92,7 @@ sealed class Stage
         this.capture = capture;
         var texture = capture.Texture;
         this.link = link;
+        try { nativePose = new NativePoseBridge(); } catch { nativePose = null; }
         aspect = (float)texture.Width / texture.Height;
         plane = Plane(aspect);
         map[MatParamName.DiffuseTex] = texture;
@@ -260,8 +262,25 @@ sealed class Stage
             }
             if (Math.Abs(turn.x) < .3f) turning = false;
         }
+        // Stage 2: publish head pose directly into shared memory for the isolated native hook (zero VConsole latency).
+        bool nativeCameraActive = false;
+        if (nativePose != null)
+        {
+            if (eye && entered && !toggleView)
+            {
+                float qy = look.CameraYaw(head.Forward);
+                float qp = Look.CameraPitch(head.Forward);
+                long xrTime = Backend.XRType == BackendXRType.OpenXR ? Backend.OpenXR.Time : 0;
+                nativePose.PublishMono(qy, qp, 0, xrTime, active: true);
+                nativeCameraActive = nativePose.ReadTelemetry().ActiveMode >= 2;
+            }
+            else
+            {
+                nativePose.PublishMono(0, 0, 0, 0, active: false);
+            }
+        }
         // Send the current head pose before WGC's synchronous D3D11 Map can stall this thread.
-        if (eye && entered && !toggleView && look.Step(head.Forward, Time.Total) is string command)
+        if (eye && entered && !toggleView && !nativeCameraActive && look.Step(head.Forward, Time.Total) is string command)
             link.Send(command);
         capture.Update();
         if (!capture.Ready) return;

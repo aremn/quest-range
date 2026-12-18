@@ -1,7 +1,10 @@
 #include "pe_resolver.hpp"
+#include "pose_consumer.hpp"
 #include "safety.hpp"
 
+#include <windows.h>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -59,6 +62,14 @@ int main(int argc, char** argv) {
             L"C:\\Work\\out\\dota-copy\\dota\\game\\bin\\win64\\dota2.exe",
             L"dota2.exe -tools -insecure -dx11", true);
         Check(r5.allowed && r5.hasDx11, "safety accepts isolated copy + marker + -insecure + -dx11");
+    }
+
+    // 1b. PoseRingBuffer ABI & layout sanity checks (must match C# NativePoseBridge).
+    {
+        Check(sizeof(qr::EyeSlot) == 40, "EyeSlot size == 40");
+        Check(sizeof(qr::PoseRingSlot) == 144, "PoseRingSlot size == 144");
+        Check(sizeof(qr::PoseRingTelemetry) == 64, "PoseRingTelemetry size == 64");
+        Check(sizeof(qr::PoseRingBuffer) == 1280, "PoseRingBuffer size == 1280");
     }
 
     // 2. Dynamic PE64 resolver test against real copied engine2.dll & client.dll (no hardcoded RVAs).

@@ -23,6 +23,7 @@ static class Checks
     {
         if (args is ["--stereo", var output]) { StereoProbe.Run(output); return; }
         if (args is ["--hands", var path]) { TestHands(path); return; }
+        if (args is ["--stage2-live", var secondsArg]) { TestStage2Live(int.Parse(secondsArg)); return; }
         TestSetup();
         var b = new Bow();
         bool Draw(bool shoulder, float length, bool rapid = false)
@@ -77,6 +78,7 @@ static class Checks
         TestLook();
         TestBlade();
         TestStamp();
+        TestNativePoseBridge();
         if (args is ["--capture"]) TestCapture();
         if (args is ["--game"]) TestGame();
         if (args is ["--pose"]) TestPose();
@@ -626,5 +628,47 @@ static class Checks
             Console.WriteLine($"Saved {png} {tex.Width}x{tex.Height}" + (capture.Posed > 0 ? $" pose {capture.Frames().First().Pose}" : ""));
         }
         finally { SK.Shutdown(); }
+    }
+
+    static void TestNativePoseBridge()
+    {
+        var (p0, y0, r0) = NativePoseBridge.ToSource2Angles(0, 12, 0);
+        var (p1, y1, _) = NativePoseBridge.ToSource2Angles(90, 25, 0);
+        var (p2, y2, _) = NativePoseBridge.ToSource2Angles(270, 5, 0);
+        Check(Math.Abs(p0 - 12) < 1e-4 && Math.Abs(y0 - 90) < 1e-4 && Math.Abs(r0) < 1e-4, "native bridge maps QR north(0) to Source2 yaw 90");
+        Check(Math.Abs(p1 - 25) < 1e-4 && Math.Abs(y1 - 180) < 1e-4 && Math.Abs(p2 - 5) < 1e-4 && Math.Abs(y2) < 1e-4, "native bridge preserves CCW yaw convention");
+        using var bridge = new NativePoseBridge(@"Local\QuestRangePoseRing_UnitTest");
+        ulong fid = bridge.PublishMono(45, 15, 1.5f, 123456789, fovDeg: 95, active: true);
+        Check(fid == 1, "native pose ring publishes monotonically");
+        bridge.PublishMono(0, 0, 0, 0, active: false);
+    }
+
+    // Drives 90 Hz head poses into Local\QuestRangePoseRing_v1 against a running isolated Dota copy and prints pose->Present latency.
+    static void TestStage2Live(int seconds)
+    {
+        using var bridge = new NativePoseBridge();
+        var sw = Stopwatch.StartNew();
+        int published = 0;
+        long lastConsumed = 0;
+        NativePoseTelemetry lastTel = default;
+        while (sw.Elapsed.TotalSeconds < seconds)
+        {
+            double t = sw.Elapsed.TotalSeconds;
+            float yaw = (float)((90.0 + 45.0 * Math.Sin(t * 1.5)) % 360.0);
+            float pitch = (float)(12.0 + 10.0 * Math.Sin(t * 2.1));
+            float roll = (float)(3.0 * Math.Sin(t * 1.1));
+            bridge.PublishMono(yaw, pitch, roll, Stopwatch.GetTimestamp(), active: true);
+            published++;
+            var tel = bridge.ReadTelemetry();
+            if (tel.LastConsumedFrameId > (ulong)lastConsumed)
+            {
+                lastConsumed = (long)tel.LastConsumedFrameId;
+                lastTel = tel;
+            }
+            Thread.Sleep(11); // ~90 Hz
+        }
+        bridge.PublishMono(0, 0, 0, 0, active: false);
+        Console.WriteLine($"STAGE2_LIVE published={published} consumedFrameId={lastTel.LastConsumedFrameId} activeMode={lastTel.ActiveMode} presents={lastTel.PresentCount} lastUs={lastTel.LastPoseToPresentUs} p50Us={lastTel.P50PoseToPresentUs} p95Us={lastTel.P95PoseToPresentUs}");
+        Check(lastTel.ActiveMode >= 2 && lastTel.LastConsumedFrameId > 0, "Dota consumed Stage 2 shared-memory poses");
     }
 }

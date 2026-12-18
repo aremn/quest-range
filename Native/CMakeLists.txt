@@ -18,28 +18,28 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(minhook)
 
-# Shared core library (safety + dynamic PE64 resolver + logging) used by both DLL and offline tests.
+# Shared core library (safety + dynamic PE64 resolver + logging + pose ring) used by both DLL and offline tests.
 add_library(qr_core STATIC
     src/log.cpp
     src/safety.cpp
     src/pe_resolver.cpp
+    src/pose_consumer.cpp
 )
 target_include_directories(qr_core PUBLIC src)
 target_compile_definitions(qr_core PUBLIC WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
 target_link_libraries(qr_core PUBLIC shell32)
 
-# Stage 1 proxy DLL: version.dll (forwards all 17 exports to System32\version.dll).
-add_library(version SHARED
+# Stage 1 proxy DLL: amd_ags_x64.dll (PE export-forwards all 38 exports to amd_ags_x64_orig.dll).
+# Loaded directly by rendersystemdx11.dll from the copy's bin/win64 (never shadowed by System32, never clashes with RenderDoc).
+add_library(qr_stereo SHARED
     src/dllmain.cpp
-    src/version_proxy.cpp
-    version_proxy.asm
-    src/version.def
+    src/ags_exports.cpp
     src/hooks_observe.cpp
 )
-target_include_directories(version PRIVATE ${minhook_SOURCE_DIR}/include)
-target_link_libraries(version PRIVATE qr_core minhook d3d11 dxgi)
-set_target_properties(version PROPERTIES
-    OUTPUT_NAME "version"
+target_include_directories(qr_stereo PRIVATE ${minhook_SOURCE_DIR}/include)
+target_link_libraries(qr_stereo PRIVATE qr_core minhook d3d11 dxgi)
+set_target_properties(qr_stereo PROPERTIES
+    OUTPUT_NAME "amd_ags_x64"
     SUFFIX ".dll"
 )
 

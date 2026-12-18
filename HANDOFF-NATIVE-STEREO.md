@@ -98,6 +98,37 @@ Quest.exe: OpenSharedResource1 → копия в свой XrSwapchain →
 - Самопроверка при загрузке: всё найдено → хуки, иначе пассивный режим + лог (правило 7).
 - Копию можно замораживать на рабочем билде, пока владелец не попросит обновить.
 
+## Текущий прогресс (обновлено 18 декабря 2026)
+
+- **Этап 0 · ЗАКРЫТ** (`out/dota-copy/STAGE0.md`, `Build-Copy.ps1`, `Launch-Copy.ps1`):
+  - Изолированная копия в `out/dota-copy/dota` (1,18 ГБ на диске, 77,18 ГБ сэкономлено hardlink'ами, `.qr_isolated_copy` маркер, SHA-256 бинарников сверен).
+  - Steam НЕ перенаправляет в оригинал (`fromSteamDota = 0`, 84 модуля из копии). `-insecure` активен (`SV: VAC secure mode disabled.`), DX11 на RTX 4060, `quest_range` грузится.
+  - Замечание по GC: даже с `-insecure -tools` клиент коннектится к GC под текущим Steam-акком — всегда проверять, что активен новый отдельный аккаунт.
+- **Этап 1 · ЗАКРЫТ** (`Native/`, `qr_resolver_test.exe`, `amd_ags_x64.dll` proxy):
+  - `version.dll` оказался перехвачен `System32\VERSION.dll` до загрузки `SDL3.dll`; перешли на **PE-форвардер `amd_ags_x64.dll` → `amd_ags_x64_orig.dll`** (38 экспортов через `#pragma comment(linker, "/export:...")`, грузится напрямую `rendersystemdx11.dll` из копии, не конфликтует с System32).
+  - Динамический PE64-резолвер (0 хардкодных RVA: RTTI + строки + `.pdata` с `UNW_FLAG_CHAININFO` + leaf callees) на 100% совпал с Ghidra: `client!AddViewsToSceneSystem` = `0x1c81e40`, `engine2!AddViewsToSceneSystemForSplitScreenSlot` = `0x24cb10`, `engine2!CRenderCameraBuilder` = `0x251730`. Офлайн-тест `qr_resolver_test.exe` — 18/18 PASS.
+  - **Живая раскладка `CViewSetup` (проверено на 3 известных позах Panorama `look 90/15`, `180/25`, `270/5`):**
+    - `+0x498` `fov` (`98.23`), `+0x49c` `viewmodel_fov` (`80.09`)
+    - `+0x4a0..+0x4a8` `origin (x,y,z)`, `+0x4b8..+0x4c0` `angles (pitch, yaw, roll)` — **точная формула: `source2Yaw = (90 + qrYaw) % 360`** (`180 → 270`, `270 → 360`)
+    - `+0x4c4` `zNear` (`7.0`), `+0x4c8` `zFar` (`2500.0`), `+0x4d4` `aspect` (`1.7778`)
+    - `+0x554..+0x55c` cull `origin`, `+0x560..+0x568` cull `angles`
+    - `CRenderCameraBuilder` (`0x251730`): подтверждены живые **off-center subrect bounds `(-1.0, -1.0, 1.0, 1.0)`** (`+0x170..+0x17c`)!
+  - **Живой DX11 Render Graph (`qr_rendergraph.log`, 170 `OMSetRenderTargets` за кадр, 35 именованных RT, все на одном immediate context):**
+    - RenderDoc 1.47 конфликтует с динамическими VB Dota (`Failed to Allocate a Dynamic Vertex Buffer`), поэтому сняли живой граф прямо через перехват `OMSetRenderTargets` + `WKPDID_D3DDebugObjectName` внутри копии.
+    - **Ключевое открытие для Этапа 3:** весь 3D-мир (строки 14–50: GBuffer MRT `scratch_*_1280x720_{1,2,3}_2`, FoW/SSAO `{4,5}_2`, HDR lighting `0_2`, Bloom `320x180`, tonemap → `output_color_back_buffer` + `output_depth_back_buffer`) идёт **одним цельным блоком ДО Panorama UI** (строки 51–169)! Sun shadow map `dotasunlightshadowdepthtexture2048x2048.vtex` и портреты `_rt_capture*` строятся до основного вида.
+- **Этап 2 · ЗАКРЫТ** (`Native/src/pose_ring.hpp`, `pose_consumer.cpp`, `Quest/NativePoseBridge.cs`, `Quest/Stage.cs`, `Checks --stage2-live`):
+  - Lock-free shared-memory кольцо `Local\QuestRangePoseRing_v1` (1280 байт, одинаковый ABI в C++20 и C#, staleness guard 500 мс, фолбэк на штатную камеру при закрытии `Quest.exe`).
+  - В живом тесте (`+engine_no_focus_sleep 0`, 90 Гц продюсер, 600 кадров): Dota работала ~170 FPS (`dt_ms p50 = 5,85 мс, p95 = 9,09 мс`), **`pose → Present` p50 = 8,74–9,58 мс, p95 = 15,5–16,6 мс** (включая ~5,5 мс шаг `Thread.Sleep(11)` тестового продюсера; чистое время внутри движка ~3,5–5,8 мс), без сбоев и с чистым возвратом на штатную камеру.
+  - Все тесты зелёные: C++ `qr_resolver_test` (18/18), C# `Checks` (67/67), Panorama `bun test` (95 assertions).
+
+## Следующий шаг — Этап 3 (два вида одного тика симуляции)
+
+На базе живого DX11 графа (`qr_rendergraph.log`) тестируем самый чистый путь:
+- В `HookEngineAddViewsSplit` при активном `kFlagStereoRequested` (или `eyeMode == 2`) прогнать **2 вида на одном тике** (левый глаз `-IPD/2` и правый глаз `+IPD/2` относительно центра, сначала с проверкой гипотезы 1 — два viewport'а бок-о-бок / или гипотезы 2/3 — два полных вызова `AddViewsToSceneSystemForSplitScreenSlot` с копией `output_color_back_buffer` + `output_depth_back_buffer` в две отдельные D3D11-текстуры до Panorama UI!).
+- Сразу на тесте с живым кадром сохранить `left.png` и `right.png` в `out/stage3-stereo/` и проверить критерий из `SOURCE2-VR.md`: разный параллакс на ближних/дальних объектах, разное перекрытие, идентичный тик симуляции.
+
+---
+
 ## Что уже известно (build 27492200)
 
 - `client!loopmodegame.cpp::AddViewsToSceneSystem` (`0x181c81e40`) — один `CViewSetup` основной камеры + опционально 3D skybox.
