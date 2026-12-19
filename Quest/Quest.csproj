@@ -1,6 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <SKBuildShaderCode>false</SKBuildShaderCode>
+    <SKBuildShaderCode>true</SKBuildShaderCode>
     <OutputType>Exe</OutputType>
     <TargetFramework>net9.0-windows10.0.22621.0</TargetFramework>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
@@ -19,4 +19,11 @@
              CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
     <PackageReference Include="StereoKit" Version="0.3.11" />
   </ItemGroup>
+  <Target Name="FixSKShaderInclude" BeforeTargets="StereoKit_Shader_Code" DependsOnTargets="StereoKit_Properties">
+    <PropertyGroup>
+      <IncludeFolderNormalized>$([MSBuild]::NormalizeDirectory('$(SKShaderStandardInclude)').TrimEnd('\'))</IncludeFolderNormalized>
+      <SKOpt Condition="'$(Configuration)'=='Release'">-o3</SKOpt>
+      <SKOpt Condition="'$(Configuration)'=='Debug'">-d</SKOpt>
+    </PropertyGroup>
+  </Target>
 </Project>

@@ -3,9 +3,9 @@ using StereoKit;
 
 namespace QuestRange;
 
-// The game world as its own OpenXR projection layer under StereoKit's hands and weapons.
-// Every pair is submitted with the poses and field of view it was rendered with, so the runtime
-// corrects the head movement since then. Used only with the isolated Dota copy that renders both eyes.
+// Draws the game's stereo eye pairs inside StereoKit's single PrimaryStereo OpenXR layer,
+// using per-eye angular reprojection from the pose each pair was rendered with.
+// Keeping one projection layer avoids SteamVR's multi-layer asymmetric-FOV doubling on hands.
 internal sealed unsafe class WorldLayer : IDisposable
 {
     // openxr.h, x64 layouts.
@@ -15,27 +15,9 @@ internal sealed unsafe class WorldLayer : IDisposable
     [StructLayout(LayoutKind.Sequential)] struct XrViewState { public int Type; public nint Next; public ulong Flags; }
     [StructLayout(LayoutKind.Sequential)]
     struct XrViewLocateInfo { public int Type; public nint Next; public int Configuration; public long DisplayTime; public ulong Space; }
-    [StructLayout(LayoutKind.Sequential)]
-    struct XrSwapchainCreateInfo
-    {
-        public int Type; public nint Next; public ulong CreateFlags, UsageFlags; public long Format;
-        public uint SampleCount, Width, Height, FaceCount, ArraySize, MipCount;
-    }
-    [StructLayout(LayoutKind.Sequential)] struct XrSwapchainImage { public int Type; public nint Next, Texture; }
-    [StructLayout(LayoutKind.Sequential)] struct XrImageInfo { public int Type; public nint Next; public long Timeout; }
-    [StructLayout(LayoutKind.Sequential)]
-    struct XrProjectionView
-    {
-        public int Type; public nint Next; public XrPose Pose; public XrFov Fov;
-        public ulong Swapchain; public int X, Y, Width, Height; public uint ArrayIndex;
-    }
-    [StructLayout(LayoutKind.Sequential)]
-    struct XrProjectionLayer { public int Type; public nint Next; public ulong Flags, Space; public uint ViewCount; public nint Views; }
+
     // Checked against sizeof in openxr.h.
-    internal static int[] Layout => [sizeof(XrView), sizeof(XrViewLocateInfo), sizeof(XrSwapchainCreateInfo),
-        sizeof(XrImageInfo), sizeof(XrProjectionView), sizeof(XrProjectionLayer)];
-    // The game's image is sRGB-encoded. DXGI_FORMAT_R8G8B8A8_UNORM_SRGB lets the compositor decode it.
-    const long Srgb = 29;
+    internal static int[] Layout => [sizeof(XrView), sizeof(XrViewLocateInfo)];
 
     struct Rendered { public ulong FrameId; public XrPose Left, Right; public (float X, float Y) Need; }
 
@@ -44,18 +26,24 @@ internal sealed unsafe class WorldLayer : IDisposable
     readonly ulong session = Backend.OpenXR.Session;
     readonly nint context = Capture.ImmediateContext();
     readonly delegate* unmanaged[Stdcall]<ulong, XrViewLocateInfo*, XrViewState*, uint, uint*, XrView*, int> locate;
-    readonly delegate* unmanaged[Stdcall]<ulong, XrSwapchainCreateInfo*, ulong*, int> create;
-    readonly delegate* unmanaged[Stdcall]<ulong, uint, uint*, XrSwapchainImage*, int> images;
-    readonly delegate* unmanaged[Stdcall]<ulong, XrImageInfo*, uint*, int> acquire;
-    readonly delegate* unmanaged[Stdcall]<ulong, XrImageInfo*, int> wait, release;
-    readonly delegate* unmanaged[Stdcall]<ulong, int> destroy;
-    // xrEndFrame reads the views after the frame callback returns.
-    readonly XrProjectionView* views = (XrProjectionView*)NativeMemory.AllocZeroed(2, (nuint)sizeof(XrProjectionView));
     readonly Rendered[] history = new Rendered[64];
-    nint[] targets = [];
-    ulong swapchain, first, shown;
+    readonly MaterialWorldEye material = CreateMaterial();
+    Tex? leftEye, rightEye;
+    Rendered current;
+    ulong first, shown;
     int width, height;
     readonly DisplayClock clock = new();
+
+    internal static MaterialWorldEye CreateMaterial()
+    {
+        var m = new MaterialWorldEye
+        {
+            FaceCull = Cull.None,
+            DepthTest = DepthTest.LessOrEq,
+            DepthWrite = false
+        };
+        return m;
+    }
 
     internal sealed class DisplayClock
     {
@@ -97,12 +85,6 @@ internal sealed unsafe class WorldLayer : IDisposable
         this.bridge = bridge;
         pairs = new EyePairs(bridge, Backend.D3D11.D3DDevice);
         locate = (delegate* unmanaged[Stdcall]<ulong, XrViewLocateInfo*, XrViewState*, uint, uint*, XrView*, int>)Function("xrLocateViews");
-        create = (delegate* unmanaged[Stdcall]<ulong, XrSwapchainCreateInfo*, ulong*, int>)Function("xrCreateSwapchain");
-        images = (delegate* unmanaged[Stdcall]<ulong, uint, uint*, XrSwapchainImage*, int>)Function("xrEnumerateSwapchainImages");
-        acquire = (delegate* unmanaged[Stdcall]<ulong, XrImageInfo*, uint*, int>)Function("xrAcquireSwapchainImage");
-        wait = (delegate* unmanaged[Stdcall]<ulong, XrImageInfo*, int>)Function("xrWaitSwapchainImage");
-        release = (delegate* unmanaged[Stdcall]<ulong, XrImageInfo*, int>)Function("xrReleaseSwapchainImage");
-        destroy = (delegate* unmanaged[Stdcall]<ulong, int>)Function("xrDestroySwapchain");
     }
 
     static nint Function(string name)
@@ -176,84 +158,71 @@ internal sealed unsafe class WorldLayer : IDisposable
 
     static Pose ToPose(XrPose pose) => new(pose.Position, pose.Orientation);
 
-    // Adds the newest pair to this frame. A late game repeats the last one. False before the first pair.
-    public bool Submit()
+    static Vec4 Axis(Vec3 v) => new(v.x, v.y, v.z, 0);
+
+    // Draws the newest pair into PrimaryStereo before hands and weapons. A late game repeats the last pair.
+    public bool Submit(Look look, Pose head)
     {
         if (first != 0 && pairs.TryTake(Math.Max(shown, first - 1), out nint texture, out ulong id)
             && history[id % 64] is { } rendered && rendered.FrameId == id)
         {
-            if (pairs.Width != width || pairs.Height != height) CreateSwapchain();
-            Copy(texture);
-            var (x, y) = Fit(rendered.Need, width, height);
-            var fov = new XrFov { Left = -MathF.Atan(x), Right = MathF.Atan(x), Up = MathF.Atan(y), Down = -MathF.Atan(y) };
-            for (int i = 0; i < 2; i++)
-                views[i] = new XrProjectionView
-                {
-                    Type = 48, Pose = i == 0 ? rendered.Left : rendered.Right, Fov = fov,
-                    Swapchain = swapchain, Width = width, Height = height, ArrayIndex = (uint)i
-                };
+            if (pairs.Width != width || pairs.Height != height || leftEye == null || rightEye == null)
+                Resize(pairs.Width, pairs.Height);
+            CopyPair(texture);
+            current = rendered;
             shown = id;
             shownAt = Time.Total;
         }
-        if (shown == 0 || Stalled) return false;
-        Backend.OpenXR.AddCompositionLayer(new XrProjectionLayer
-        {
-            Type = 35, Space = Backend.OpenXR.Space, ViewCount = 2, Views = (nint)views
-        }, -1);
+        if (shown == 0 || Stalled || leftEye == null || rightEye == null) return false;
+        var (x, y) = Fit(current.Need, width, height);
+        ApplyMaterial(material, leftEye, rightEye, ToPose(current.Left), ToPose(current.Right), x, y, look, true);
+        Renderer.SkyMaterial = material;
+        Renderer.EnableSky = true;
         return true;
     }
 
-    void CreateSwapchain()
+    internal static void ApplyMaterial(MaterialWorldEye mat, Tex left, Tex right, Pose leftPose, Pose rightPose,
+        float fitX, float fitY, Look look, bool skyEnabled)
     {
-        if (swapchain != 0)
-        {
-            Check(destroy(swapchain), "xrDestroySwapchain");
-            swapchain = 0;
-        }
-        (width, height) = (pairs.Width, pairs.Height);
-        var info = new XrSwapchainCreateInfo
-        {
-            Type = 9, UsageFlags = 0x31, // Color attachment, transfer destination, sampled.
-            Format = Srgb, SampleCount = 1, Width = (uint)width, Height = (uint)height, FaceCount = 1, ArraySize = 2, MipCount = 1
-        };
-        ulong created = 0;
-        Check(create(session, &info, &created), "xrCreateSwapchain");
-        swapchain = created;
-        uint count = 0;
-        Check(images(swapchain, 0, &count, null), "xrEnumerateSwapchainImages");
-        var found = new XrSwapchainImage[count];
-        Array.Fill(found, new XrSwapchainImage { Type = 1000027001 });
-        fixed (XrSwapchainImage* start = found) Check(images(swapchain, count, &count, start), "xrEnumerateSwapchainImages");
-        targets = found.Select(i => i.Texture).ToArray();
-        Console.WriteLine($"Стерео {width}x{height} на глаз.");
+        mat.EyeLeft = left;
+        mat.EyeRight = right;
+        mat.LeftRight = Axis(leftPose.Right);
+        mat.LeftUp = Axis(leftPose.Up);
+        mat.LeftFwd = Axis(leftPose.Forward);
+        mat.RightRight = Axis(rightPose.Right);
+        mat.RightUp = Axis(rightPose.Up);
+        mat.RightFwd = Axis(rightPose.Forward);
+        mat.TanXy = new Vec4(fitX, fitY, skyEnabled ? 1f : 0f, 0f);
+        var sun = look.DirFromDota(new Vec3(-35f, 55f, 75f)).Normalized;
+        var east = look.DirFromDota(new Vec3(Look.UnitsPerMeter, 0, 0)).Normalized;
+        var north = look.DirFromDota(new Vec3(0, Look.UnitsPerMeter, 0)).Normalized;
+        mat.SunDir = Axis(sun);
+        mat.SkyEast = Axis(east);
+        mat.SkyNorth = Axis(north);
     }
 
-    internal static void CheckWait(int result)
+    void Resize(int w, int h)
     {
-        // XR_TIMEOUT_EXPIRED is positive. The image is still unavailable.
-        if (result == 1) throw new TimeoutException("xrWaitSwapchainImage timed out after 1 s.");
-        Check(result, "xrWaitSwapchainImage");
+        (width, height) = (w, h);
+        leftEye = new Tex(TexType.ImageNomips, TexFormat.Rgba32) { AddressMode = TexAddress.Clamp };
+        rightEye = new Tex(TexType.ImageNomips, TexFormat.Rgba32) { AddressMode = TexAddress.Clamp };
+        leftEye.SetSize(width, height);
+        rightEye.SetSize(width, height);
+        Console.WriteLine($"Стерео {width}x{height} на глаз (single-layer).");
     }
 
-    void Copy(nint texture)
+    void CopyPair(nint texture)
     {
-        var info = new XrImageInfo { Type = 55 };
-        uint index = 0;
-        Check(acquire(swapchain, &info, &index), "xrAcquireSwapchainImage");
-        info = new XrImageInfo { Type = 56, Timeout = 1_000_000_000 };
-        CheckWait(wait(swapchain, &info));
         // ID3D11DeviceContext::CopySubresourceRegion (46).
+        // Shared texture is R8G8B8A8_UNORM (carrying sRGB bytes); StereoKit TexFormat.Rgba32 is R8G8B8A8_UNORM_SRGB (same family).
         var copy = (delegate* unmanaged[Stdcall]<nint, nint, uint, uint, uint, uint, nint, uint, int*, void>)(*(nint**)context)[46];
-        for (uint eye = 0; eye < 2; eye++) copy(context, targets[index], eye, 0, 0, 0, texture, eye, null);
-        info = new XrImageInfo { Type = 57 };
-        Check(release(swapchain, &info), "xrReleaseSwapchainImage");
+        copy(context, leftEye!.GetNativeSurface(), 0, 0, 0, 0, texture, 0, null);
+        copy(context, rightEye!.GetNativeSurface(), 0, 0, 0, 0, texture, 1, null);
     }
 
     public void Dispose()
     {
-        if (swapchain != 0) destroy(swapchain);
         pairs.Dispose();
         Marshal.Release(context);
-        NativeMemory.Free(views);
     }
 }

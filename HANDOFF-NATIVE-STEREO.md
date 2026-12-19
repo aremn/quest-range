@@ -3,7 +3,14 @@
 Дата: 18 декабря 2026. Продолжение `HANDOFF-CLAUDE.md` и `SOURCE2-VR.md` (build 27492200).
 Общайся кратко по-русски. Все правила из `AGENTS.md` и `HANDOFF-CLAUDE.md` продолжают действовать.
 
-## 19.12.2026 · сборка боя после теста
+## 19.12.2026 01:30 · единый слой OpenXR, 3D-небо по глубине, 3D HP и прицел лука (`agy/vr-stereo-polish`)
+
+- Живой тест с `X` доказал: двоение рук вызывал второй слой `XrCompositionLayerProjection` (`WorldLayer` в SteamVR). Перешли на единый `PrimaryStereo`: `WorldEye.hlsl` репроецирует оба глаза Доты через `Renderer.SkyMaterial` по точным позам и `Fit(tanX, tanY)` без второго OpenXR-слоя.
+- `EyeExporter` (`Native/src/eye_exporter.cpp`) теперь через Compute Shader читает `DSV` (`R24G8_TYPELESS`) и упаковывает маску «мир/небо» в альфа-канал общей RGBA8-текстуры (с мягким растворением у дальней плоскости). В `Launch-Copy.ps1` отключены туман/облака/2D-скайбокс Доты и поднят `r_farz 10000`. В `WorldEye.hlsl` пустое небо рисуется процедурным 3D-куполом с сохранением ярких заклинаний поверх неба.
+- В VR добавлены 3D-полосы HP врагов (`QUEST_UNITS` из Lua → `Look.FromDota` → `Stage.DrawEnemyBars`, правило 8 не нарушено) и один луч прицела лука с живым захватом цели (`Look.PickTarget`).
+- Офлайн-проверки: `qr_resolver_test` (16/16), `Checks` (включая GPU-проверку `WorldEye.hlsl`), `Checks --eyes qr_eyes_test.exe` (343 пары, 0 ошибок, `alpha=255` мир / `alpha=0` небо), `bun test` (309), Lua 5.1 PASS. В шлеме ещё не проверено.
+
+## Архив · 19.12.2026 · сборка боя после теста
 
 Новый ярлык использует клиент Quest/bin/Combat/Release/net9.0-windows10.0.22621.0/win-x64 и Native/Launch-Copy.ps1 из dota-vr-combat. Копия остаётся в 6913. Старые go.ps1 и out/single не использовать. Запуск только по явному запросу.
 

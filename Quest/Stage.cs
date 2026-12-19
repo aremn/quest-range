@@ -31,6 +31,7 @@ sealed class Stage : IDisposable
     double contactUntil;
     readonly Bow bow = new();
     Vec3 arrowStart, arrowDirection;
+    float arrowRange = 7f;
     double releasedAt = double.NegativeInfinity;
     readonly Look look = new();
     readonly Blade blade = new();
@@ -42,6 +43,16 @@ sealed class Stage : IDisposable
     static readonly Color Background = new(.006f, .012f, .025f);
     static readonly Color32 Gold = new(255, 190, 77, 255);
     static readonly Color32 Cyan = new(66, 243, 222, 255);
+    static readonly Color32 LockGreen = new(76, 245, 130, 255);
+    static readonly Color32 WarnRed = new(255, 92, 74, 255);
+    readonly Material barQuad = BarMaterial();
+
+    static Material BarMaterial()
+    {
+        var m = Material.Unlit.Copy();
+        m.FaceCull = Cull.None;
+        return m;
+    }
     // Heroes the map view switches to with the right ray: a sword for melee heroes, a bow for the two archers.
     internal static readonly (string Name, string Label, int Id)[] Roster =
     [
@@ -252,19 +263,74 @@ sealed class Stage : IDisposable
         return shown;
     }
 
-    // The world lies under this layer, so everything StereoKit leaves empty stays transparent.
-    bool DrawWorld()
+    // Draws the stereo world directly inside PrimaryStereo (single OpenXR projection layer).
+    bool DrawWorld(Pose head)
     {
         if (world == null) return false;
-        bool drawn = world.Submit();
+        bool drawn = world.Submit(look, head);
         // A covered game window stops rendering. Bring it back without taking the headset off.
         if (world.Stalled && !capture.Focused && Time.Total >= focusAt)
         {
             capture.Focus();
             focusAt = Time.Total + 1;
         }
-        if (drawn) Renderer.ClearColor = Color.BlackTransparent;
         return drawn;
+    }
+
+    // Crisp 3D world-space enemy health bars inside the headset (native Stereo skips Panorama UI).
+    void DrawEnemyBars(Pose head, EnemySnapshot? snapshot, int lockedIndex)
+    {
+        if (snapshot == null || snapshot.Units.Length == 0) return;
+        for (int i = 0; i < snapshot.Units.Length; i++)
+        {
+            var u = snapshot.Units[i];
+            var basePos = look.FromDota(u.Offset);
+            // Place the bar closely above the unit model, matching its world height.
+            float lift = (Math.Min(u.Top, u.Kind == 2 ? 175f : u.Kind == 3 ? 280f : 120f) + 18f) / Look.UnitsPerMeter;
+            var center = basePos + Vec3.Up * lift;
+            var toBar = center - head.position;
+            float dist = toBar.Magnitude;
+            if (dist < .35f || dist > 26f || Vec3.Dot(toBar, head.Forward) <= 0) continue;
+            var flat = new Vec3(toBar.x, 0, toBar.z);
+            var forward = flat.Magnitude > .01f ? flat.Normalized : head.Forward;
+            var facing = Quat.LookAt(Vec3.Zero, -forward, Vec3.Up);
+            var right = Vec3.Cross(forward, Vec3.Up).Normalized;
+
+            bool hero = u.Kind == 2;
+            bool tower = u.Kind == 3;
+            bool locked = i == lockedIndex;
+            float w = hero ? Math.Clamp(dist * .125f, .34f, 1.30f)
+                : tower ? Math.Clamp(dist * .135f, .42f, 1.50f)
+                : Math.Clamp(dist * .082f, .22f, .82f);
+            float h = w * (hero ? .165f : .155f);
+            float pad = Math.Max(.006f, h * .14f);
+
+            var frameColor = locked ? new Color(.30f, .96f, .51f)
+                : hero ? new Color(.95f, .76f, .28f)
+                : new Color(.08f, .09f, .11f);
+            // Outer border, dark backing, then HP fill slightly toward the viewer to prevent z-fighting.
+            Mesh.Quad.Draw(barQuad, Matrix.TRS(center + forward * .006f, facing, new Vec3(w + pad * 2, h + pad * 2, 1)), frameColor);
+            Mesh.Quad.Draw(barQuad, Matrix.TRS(center + forward * .003f, facing, new Vec3(w, h, 1)), new Color(.06f, .07f, .09f));
+            if (u.Hp > .001f)
+            {
+                float fillW = w * u.Hp;
+                var fillCenter = center - right * ((w - fillW) * .5f);
+                var fillColor = locked ? new Color(1f, .42f, .18f)
+                    : hero ? new Color(.96f, .18f, .16f)
+                    : tower ? new Color(.92f, .34f, .20f)
+                    : new Color(.86f, .20f, .18f);
+                Mesh.Quad.Draw(barQuad, Matrix.TRS(fillCenter, facing, new Vec3(fillW, h, 1)), fillColor);
+            }
+            if (hero)
+            {
+                // 3 subtle vertical segment ticks on hero bars for quick HP readability.
+                for (int t = 1; t <= 3; t++)
+                {
+                    var tickPos = center + right * ((t * .25f - .5f) * w) - forward * .002f;
+                    Mesh.Quad.Draw(barQuad, Matrix.TRS(tickPos, facing, new Vec3(pad * .7f, h, 1)), new Color(.05f, .05f, .07f));
+                }
+            }
+        }
     }
 
     public void Draw(State state)
@@ -335,6 +401,7 @@ sealed class Stage : IDisposable
         // Send the current head pose before WGC's synchronous D3D11 Map can stall this thread.
         if (eye && entered && !toggleView && look.Step(head.Forward, Time.Total) is string command) link.Send(command);
         Renderer.ClearColor = Background;
+        Renderer.EnableSky = false;
         if (inspect)
         {
             // Same meshes and controller poses, with no Dota layer or attack commands.
@@ -359,7 +426,7 @@ sealed class Stage : IDisposable
         if (eye)
         {
             if (!entered) return;
-            if (!(stereo ? DrawWorld() : DrawFrames(head.position) > 0))
+            if (!(stereo ? DrawWorld(head) : DrawFrames(head.position) > 0))
             {
                 Text.Add("WAITING FOR GAME    /    B  MAP", Matrix.TRS(head.position + head.Forward, facing, 1));
                 ResetHands();
@@ -402,15 +469,18 @@ sealed class Stage : IDisposable
         rig?.Hands(left.pose, right.pose, head);
         if (eye && state.Kind == Kind.Blade)
         {
+            if (stereo) DrawEnemyBars(head, link.Units, -1);
             Melee(right, head);
             pressed = right.trigger > .25f;
             return;
         }
         if (eye && state.Kind == Kind.Bow)
         {
-            Archery(left, right, state, head, stereo);
+            int locked = Archery(left, right, state, head, stereo);
+            if (stereo) DrawEnemyBars(head, link.Units, locked);
             return;
         }
+        if (eye && stereo) DrawEnemyBars(head, link.Units, -1);
         bow.Reset();
         bool fire = !pressed && right.trigger > .7f;
         if (right.trigger > .7f) pressed = true;
@@ -434,7 +504,7 @@ sealed class Stage : IDisposable
         if (fire) link.Send(Invariant($"click {uv.x:F5} {uv.y:F5}"));
     }
 
-    void Archery(Controller left, Controller right, State state, Pose head, bool stereo)
+    int Archery(Controller left, Controller right, State state, Pose head, bool stereo)
     {
         var side = new Vec3(head.Right.x, 0, head.Right.z);
         side = side.Magnitude > .01f ? side.Normalized : Vec3.Cross(look.Anchor, Vec3.Up);
@@ -455,43 +525,100 @@ sealed class Stage : IDisposable
         if (bow.Phase == Phase.Arrow)
             archer.Arrow(r, right.aim.Forward);
         double flight = Time.Total - releasedAt;
-        if (flight < .14 && !drawing && bow.Phase == Phase.Empty)
-            archer.Arrow(arrowStart + arrowDirection * (float)(flight * 20), arrowDirection);
+        float flightDist = (float)(flight * 32.0);
+        if (flight < .45 && flightDist <= arrowRange && !drawing && bow.Phase == Phase.Empty)
+            archer.Arrow(arrowStart + arrowDirection * flightDist, arrowDirection);
+
+        int lockedIndex = -1;
         if (drawing || (fire && delta.Magnitude > .05f))
         {
             var dir = delta.Normalized;
             if (drawing) archer.Arrow(r, dir);
-            var hit = l + dir * Screen;
-            if (!stereo)
+            var units = link.Units;
+            var startDota = stereo ? look.Offset(l) : Vec3.Zero;
+            Vec3 rayDota;
+            Vec3 hit;
+            Look.TargetHit? target = null;
+            if (stereo)
+            {
+                rayDota = look.ToDota(dir);
+                target = Look.PickTarget(startDota, rayDota, units);
+                float maxRangeM = units is { Reach: > 50f } ? units.Reach / Look.UnitsPerMeter : 7.5f;
+                float dist = target is { } t ? Math.Max(.4f, t.DistanceMeters) : maxRangeM;
+                hit = l + dir * dist;
+            }
+            else
             {
                 FramePose? newest = capture.Posed > 0 ? capture.Frames().First().Pose : null;
                 hit = look.AimPoint(newest, l, dir, head.position, Screen);
+                rayDota = look.ToDota((hit - head.position).Normalized);
             }
+
             if (fire)
             {
-                var start = stereo ? look.Offset(l) : Vec3.Zero;
-                var ray = look.ToDota(stereo ? dir : (hit - head.position).Normalized);
-                link.Send(Bow.Shot(start, ray));
+                link.Send(Bow.Shot(startDota, rayDota));
                 if (state.Attack.Lock == "Free" && state.Attack.Remaining(Environment.TickCount64) == 0)
                 {
                     release.Play(l, .28f);
                     (arrowStart, arrowDirection, releasedAt) = (r, dir, Time.Total);
+                    arrowRange = Math.Clamp((hit - r).Magnitude, 1.5f, 18f);
                     archer.Arrow(r, dir);
                 }
             }
             if (drawing)
             {
-                var dotColor = bow.Primed ? Gold : Cyan;
-                var back = (l - hit).Normalized;
-                var show = hit + back * .03f;
+                // Single clean laser continuing forward from the arrowhead tip to the exact 3D hit point or max range.
+                var beamStart = l + dir * .16f;
+                var back = (beamStart - hit).Normalized;
+                var show = hit + back * .04f;
                 var rightAxis = Vec3.Cross(back, Vec3.Up);
                 rightAxis = rightAxis.Magnitude > .01f ? rightAxis.Normalized : head.Right;
                 var upAxis = Vec3.Cross(rightAxis, back);
-                Lines.Add(l, show, dotColor, .002f);
-                Lines.Add(show - rightAxis * .035f, show + rightAxis * .035f, dotColor, .005f);
-                Lines.Add(show - upAxis * .035f, show + upAxis * .035f, dotColor, .005f);
+                float hitDist = (show - head.position).Magnitude;
+                float mark = Math.Clamp(hitDist * .038f, .04f, .24f);
+
+                if (target is { } hitTarget)
+                {
+                    lockedIndex = hitTarget.Index;
+                    bool readyFire = hitTarget.InRange && bow.Primed;
+                    var color = !hitTarget.InRange ? WarnRed : readyFire ? LockGreen : Cyan;
+                    Lines.Add(beamStart, show, color, readyFire ? .0035f : .0024f);
+                    if (hitTarget.InRange)
+                    {
+                        // Diamond lock reticle directly on the target in 3D space.
+                        var top = show + upAxis * mark;
+                        var bot = show - upAxis * mark;
+                        var lt = show - rightAxis * mark;
+                        var rt = show + rightAxis * mark;
+                        float thick = Math.Clamp(hitDist * .005f, .005f, .022f);
+                        Lines.Add(top, rt, color, thick);
+                        Lines.Add(rt, bot, color, thick);
+                        Lines.Add(bot, lt, color, thick);
+                        Lines.Add(lt, top, color, thick);
+                    }
+                    else
+                    {
+                        // Red X marker when aiming at an enemy beyond attack range.
+                        float thick = Math.Clamp(hitDist * .005f, .005f, .022f);
+                        var d1 = (rightAxis + upAxis) * (mark * .85f);
+                        var d2 = (rightAxis - upAxis) * (mark * .85f);
+                        Lines.Add(show - d1, show + d1, WarnRed, thick);
+                        Lines.Add(show - d2, show + d2, WarnRed, thick);
+                        var facing = Quat.LookAt(Vec3.Zero, -head.Forward, head.Up);
+                        Text.Add("OUT OF RANGE", Matrix.TRS(show + upAxis * (mark * 1.55f), facing, Math.Clamp(hitDist * .32f, .8f, 2.2f)), new Color(1f, .38f, .30f));
+                    }
+                }
+                else
+                {
+                    var beamColor = bow.Primed ? new Color32(255, 215, 120, 145) : new Color32(100, 225, 220, 115);
+                    Lines.Add(beamStart, show, beamColor, .002f);
+                    float dot = Math.Clamp(hitDist * .018f, .025f, .10f);
+                    Lines.Add(show - rightAxis * dot, show + rightAxis * dot, beamColor, .004f);
+                    Lines.Add(show - upAxis * dot, show + upAxis * dot, beamColor, .004f);
+                }
             }
         }
+        return lockedIndex;
     }
 
     internal void DrawBow(Controller left, Vec3? nock) => rigs[6].Bow(left.pose, nock, false);

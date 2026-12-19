@@ -38,7 +38,7 @@ add_library(qr_stereo SHARED
     src/eye_exporter.cpp
 )
 target_include_directories(qr_stereo PRIVATE ${minhook_SOURCE_DIR}/include)
-target_link_libraries(qr_stereo PRIVATE qr_core minhook d3d11 dxgi)
+target_link_libraries(qr_stereo PRIVATE qr_core minhook d3d11 dxgi d3dcompiler)
 set_target_properties(qr_stereo PROPERTIES
     OUTPUT_NAME "amd_ags_x64"
     SUFFIX ".dll"
@@ -55,4 +55,4 @@ add_executable(qr_eyes_test
     tests/eyes_test.cpp
     src/eye_exporter.cpp
 )
-target_link_libraries(qr_eyes_test PRIVATE qr_core d3d11 dxgi)
+target_link_libraries(qr_eyes_test PRIVATE qr_core d3d11 dxgi d3dcompiler)

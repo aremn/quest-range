@@ -109,6 +109,73 @@ sealed class Look
         return new Vec3(-f * MathF.Sin(b) - l * MathF.Cos(b), f * MathF.Cos(b) - l * MathF.Sin(b), offset.y) * UnitsPerMeter;
     }
 
+    // Inverse of ToDota: converts a Dota world-space displacement (units) into StereoKit room space (meters).
+    public Vec3 DirFromDota(Vec3 dota)
+    {
+        float b = Body * MathF.PI / 180;
+        float sx = dota.x / UnitsPerMeter, sy = dota.y / UnitsPerMeter;
+        float f = -sx * MathF.Sin(b) + sy * MathF.Cos(b);
+        float l = -sx * MathF.Cos(b) - sy * MathF.Sin(b);
+        return anchor * f + Vec3.Cross(Vec3.Up, anchor) * l + Vec3.Up * (dota.z / UnitsPerMeter);
+    }
+
+    // Room-space position (meters) of a Dota point given relative to the hero's origin.
+    public Vec3 FromDota(Vec3 dotaFromHeroOrigin) =>
+        pivot + DirFromDota(new Vec3(dotaFromHeroOrigin.x, dotaFromHeroOrigin.y, dotaFromHeroOrigin.z - Eye));
+
+    // Matches Lua's covers() cylinder hit test for the live VR bow target-lock reticle.
+    public readonly record struct TargetHit(int Index, EnemyUnit Unit, Vec3 HitDota, float DistanceMeters, bool InRange);
+
+    public static TargetHit? PickTarget(Vec3 startFromEye, Vec3 rayDota, EnemySnapshot? snapshot)
+    {
+        if (snapshot == null || snapshot.Units.Length == 0) return null;
+        var start = new Vec3(startFromEye.x, startFromEye.y, startFromEye.z + Eye);
+        float dLen = rayDota.Magnitude;
+        if (dLen < 1e-4f) return null;
+        var d = rayDota;
+        float dd = d.x * d.x + d.y * d.y;
+        TargetHit? best = null;
+        float bestDist = float.MaxValue;
+        for (int i = 0; i < snapshot.Units.Length; i++)
+        {
+            var u = snapshot.Units[i];
+            var o = u.Offset;
+            float r = u.Radius * 2f + 12f;
+            float tHit;
+            if (dd < 1f)
+            {
+                float d2d = MathF.Sqrt((start.x - o.x) * (start.x - o.x) + (start.y - o.y) * (start.y - o.y));
+                if (d2d > r) continue;
+                bool ok = (d.z > 0 && start.z <= o.z + u.Top) || (d.z < 0 && start.z >= o.z - 24f);
+                if (!ok) continue;
+                tHit = Math.Abs(o.z + u.Top * .5f - start.z) / Math.Max(Math.Abs(d.z), 1e-3f);
+            }
+            else
+            {
+                float wx = o.x - start.x, wy = o.y - start.y;
+                float t = (wx * d.x + wy * d.y) / dd;
+                float cx = wx - t * d.x, cy = wy - t * d.y;
+                float gap = r * r - cx * cx - cy * cy;
+                if (gap < 0) continue;
+                float h = MathF.Sqrt(gap / dd);
+                if (t + h <= 0) continue;
+                float t1 = Math.Max(t - h, 0f), t2 = t + h;
+                float z1 = start.z + t1 * d.z, z2 = start.z + t2 * d.z;
+                if (Math.Max(z1, z2) < o.z - 24f || Math.Min(z1, z2) > o.z + u.Top) continue;
+                tHit = t1 > 0 ? t1 : t2 * .5f;
+            }
+            float dist2d = MathF.Sqrt(o.x * o.x + o.y * o.y);
+            if (dist2d < bestDist)
+            {
+                bestDist = dist2d;
+                var hitDota = start + d * tHit;
+                bool inRange = dist2d <= snapshot.Reach + u.Radius;
+                best = new TargetHit(i, u, hitDota, (tHit * dLen) / UnitsPerMeter, inRange);
+            }
+        }
+        return best;
+    }
+
     // How far the head is from where first person started, in Dota units.
     public Vec3 Offset(Vec3 head) => ToDota(head - pivot);
 

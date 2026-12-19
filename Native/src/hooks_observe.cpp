@@ -97,6 +97,7 @@ uint64_t g_pairFrameId = 0;
 uint64_t g_incompletePairs = 0;
 ID3D11Device* g_d3dDevice = nullptr;
 ID3D11Texture2D* g_worldColor = nullptr;
+ID3D11Texture2D* g_worldDepth = nullptr;
 qr::EyeExporter g_exporter;
 
 bool IsTexUnnamedFullSize(ID3D11View* view, ID3D11Texture2D** outTex, uint32_t expectedW, uint32_t expectedH) {
@@ -240,7 +241,7 @@ void StartWorldPass() {
 // The eye is complete: tonemapped, before any interface is drawn.
 void FinishEye(ID3D11DeviceContext* ctx) {
     g_pass = Pass::Waiting;
-    bool copied = g_exporter.CopyEye(ctx, g_worldColor, g_eye, g_poseConsumer.Ring());
+    bool copied = g_exporter.CopyEye(ctx, g_worldColor, g_worldDepth, g_eye, g_poseConsumer.Ring());
     if (++g_eye == 2 && copied) g_exporter.Publish(ctx, g_pairFrameId, g_poseConsumer.Ring());
 }
 
@@ -257,7 +258,14 @@ void TrackEyes(ID3D11DeviceContext* ctx, UINT numViews, ID3D11RenderTargetView* 
     }
     if (g_pass == Pass::Waiting) {
         // A world view starts with its full-size GBuffer: three targets and depth.
-        if (numViews == 3 && first && dsv && IsTexFullSize(first, g_lastSwapW, g_lastSwapH)) StartWorldPass();
+        if (numViews == 3 && first && dsv && IsTexFullSize(first, g_lastSwapW, g_lastSwapH)) {
+            ID3D11Texture2D* depth = GetViewTexture2D(dsv);
+            if (depth) {
+                if (g_worldDepth) g_worldDepth->Release();
+                g_worldDepth = depth;
+            }
+            StartWorldPass();
+        }
         return;
     }
     // It ends in the unnamed full-size output_color_back_buffer.
@@ -870,6 +878,7 @@ void RemoveObservationHooks() {
     MH_Uninitialize();
     g_exporter.Release();
     if (g_worldColor) { g_worldColor->Release(); g_worldColor = nullptr; }
+    if (g_worldDepth) { g_worldDepth->Release(); g_worldDepth = nullptr; }
     if (g_d3dDevice) { g_d3dDevice->Release(); g_d3dDevice = nullptr; }
     g_poseConsumer.Close();
     g_hooksActive = false;

@@ -322,6 +322,54 @@ local function combatThink()
     return 0.5
 end
 
+local lastUnits
+local function unitsThink()
+    if not session or not view then lastUnits = nil; return 0.06 end
+    if GameRules:IsGamePaused() then return 0.06 end
+    local hero = PlayerResource:GetSelectedHeroEntity(playerID)
+    if not hero or hero:IsNull() or not hero:IsAlive() then
+        if lastUnits ~= "-" then
+            lastUnits = "-"
+            print(string.format("QUEST_UNITS %d 0 -", session))
+        end
+        return 0.06
+    end
+    local origin = hero:GetAbsOrigin()
+    local reach = math.floor(hero:Script_GetAttackRange() + hero:GetHullRadius() + 0.5)
+    local found = FindUnitsInRadius(hero:GetTeamNumber(), origin, nil, 1800,
+        DOTA_UNIT_TARGET_TEAM_ENEMY, DOTA_UNIT_TARGET_HERO + DOTA_UNIT_TARGET_BASIC + DOTA_UNIT_TARGET_BUILDING,
+        DOTA_UNIT_TARGET_FLAG_FOW_VISIBLE + DOTA_UNIT_TARGET_FLAG_NO_INVIS + DOTA_UNIT_TARGET_FLAG_NOT_ATTACK_IMMUNE,
+        FIND_CLOSEST, false)
+    local heroes, others = {}, {}
+    for _, unit in ipairs(found) do
+        if unit and not unit:IsNull() and unit:IsAlive() and not unit:IsInvulnerable() then
+            if unit:IsHero() then heroes[#heroes + 1] = unit
+            else others[#others + 1] = unit end
+        end
+    end
+    local parts = {}
+    local function push(unit)
+        if #parts >= 16 then return end
+        local o = unit:GetAbsOrigin()
+        local maxHp = unit.GetMaxHealth and math.max(1, unit:GetMaxHealth()) or 1
+        local hp = unit.GetHealth and unit:GetHealth() or maxHp
+        local ratio = math.floor(math.max(0, math.min(1000, hp / maxHp * 1000 + 0.5)))
+        local ukind = unit:IsBuilding() and 3 or unit:IsHero() and 2 or 1
+        local radius = math.floor(unit:GetHullRadius() + 0.5)
+        local top = unit:IsBuilding() and 320 or unit:IsHero() and 190 or 130
+        parts[#parts + 1] = string.format("%.0f,%.0f,%.0f,%d,%d,%d,%d",
+            o.x - origin.x, o.y - origin.y, o.z - origin.z, ratio, ukind, radius, top)
+    end
+    for _, unit in ipairs(heroes) do push(unit) end
+    for _, unit in ipairs(others) do push(unit) end
+    local body = #parts > 0 and table.concat(parts, ";") or "-"
+    if body ~= "-" or lastUnits ~= "-" then
+        lastUnits = body
+        print(string.format("QUEST_UNITS %d %d %s", session, reach, body))
+    end
+    return 0.06
+end
+
 function Activate()
     if not IsInToolsMode() then return end
     LinkLuaModifier("modifier_qr_manual", "vr_modifiers", LUA_MODIFIER_MOTION_NONE)
@@ -334,6 +382,7 @@ function Activate()
     GameRules:SetPreGameTime(5)
     -- Picked without the mouse, so the player never leaves the headset.
     GameRules:GetGameModeEntity():SetCustomGameForceHero("npc_dota_hero_juggernaut")
+    GameRules:GetGameModeEntity():SetContextThink("QuestRangeUnits", unitsThink, 0.06)
     GameRules:GetGameModeEntity():SetContextThink("QuestRangeOpponents", combatThink, 0.5)
     Convars:RegisterCommand("quest_range", input, "Quest Range local controller", 0)
     -- A launch is not a hit. This arrives when the projectile or blade actually deals damage.

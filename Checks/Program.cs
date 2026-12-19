@@ -71,6 +71,15 @@ static class Checks
               && Workshop.Parse("QUEST_RANGE 77 1 0 0 2 8 0 0 Free Idle", 77) == null
               && Workshop.Parse("QUEST_RANGE 77 1 0 0 2 8 0 0 Free Idle 360", 77) == null,
               "stale or malformed reply ignored");
+        var snap = Workshop.ParseUnits("QUEST_UNITS 77 624 0,400,0,750,2,24,190;0,900,0,1000,1,16,130", 77);
+        Check(snap is { Reach: 624, Units.Length: 2 } && snap.Units[0] is { Kind: 2, Hp: .75f, Top: 190 }
+            && Workshop.ParseUnits("QUEST_UNITS 77 624 -", 77) is { Units.Length: 0 }
+            && Workshop.ParseUnits("QUEST_UNITS 76 624 -", 77) == null, "enemy HP snapshot parsed");
+        var nearHit = Look.PickTarget(Vec3.Zero, new Vec3(0, 87.5f, -15f), snap);
+        Check(nearHit is { Index: 0, InRange: true }, "bow lock hits closest in-range enemy");
+        var farOnly = Workshop.ParseUnits("QUEST_UNITS 77 624 0,900,0,1000,1,16,130", 77);
+        Check(Look.PickTarget(Vec3.Zero, new Vec3(0, 87.5f, -5f), farOnly) is { Index: 0, InRange: false }, "bow lock flags out-of-range enemy");
+        Check(Look.PickTarget(Vec3.Zero, new Vec3(0, 87.5f, 40f), snap) == null, "bow lock misses high arrow");
         var attack = new Attack(1250, 1500, "Free", "Early", 1000);
         Check(attack.Label(1100) == "EARLY   1.15s" && attack.Remaining(2249) == 1
             && attack.Label(2250) == "READY", "attack timer advances and clears");

@@ -84,13 +84,6 @@ static unsafe class EyeChecks
     public static void Math3D()
     {
         TestDisplayClock();
-        WorldLayer.CheckWait(0);
-        try
-        {
-            WorldLayer.CheckWait(1);
-            throw new Exception("timed out swapchain image was accepted");
-        }
-        catch (TimeoutException) { Console.WriteLine("PASS XR_TIMEOUT_EXPIRED prevents texture copy"); }
         var look = new Look();
         var head = new Pose(new Vec3(.3f, 1.6f, -.2f), Quat.Identity);
         look.Enter(head, 0);
@@ -102,10 +95,16 @@ static unsafe class EyeChecks
         Check(look.Camera(new Pose(head.position, Quat.FromAngles(-30, 0, 0))).PitchDeg is > 29.9f and < 30.1f, "looking down raises the pitch");
         var random = new Random(7);
         float worst = 0;
+        float worstInv = 0;
         for (int i = 0; i < 500; i++)
         {
             float R(float span) => (random.NextSingle() - .5f) * span;
-            look.Enter(new Pose(Vec3.Zero, Quat.FromAngles(R(60), R(360), 0)), R(720));
+            var anchorHead = new Pose(new Vec3(R(2), 1.5f + R(.4f), R(2)), Quat.FromAngles(R(60), R(360), 0));
+            look.Enter(anchorHead, R(720));
+            var dotaPt = new Vec3(R(1600), R(1600), R(300));
+            var roomPt = look.FromDota(dotaPt);
+            var back = look.ToDota(roomPt - anchorHead.position) + new Vec3(0, 0, Look.Eye);
+            worstInv = Math.Max(worstInv, (back - dotaPt).Magnitude);
             float pitch = i < 100 ? (i % 2 == 0 ? 90 : -90) : R(160);
             var pose = new Pose(Vec3.Zero, Quat.FromAngles(pitch, R(360), R(160)));
             var (f, rt, u) = Axes(look.Camera(pose));
@@ -118,14 +117,68 @@ static unsafe class EyeChecks
                 worst = Math.Max(worst, (got - look.ToDota(want) / Look.UnitsPerMeter).Magnitude);
         }
         Check(worst < .002f, $"head rotation and 64 mm eye baseline survive the Source 2 angles, worst error {worst:F4}");
+        Check(worstInv < .05f, $"FromDota is the exact inverse of ToDota across all headings, worst error {worstInv:F4} units");
         var (x, y) = WorldLayer.Cover([(-.9f, .75f, .8f, -.95f), (-.75f, .9f, .8f, -.95f)]);
         Check(Math.Abs(x - MathF.Tan(.9f)) < 1e-4 && Math.Abs(y - MathF.Tan(.95f)) < 1e-4, "one frustum covers both eyes");
-        Check(WorldLayer.Layout is [64, 40, 64, 24, 96, 48], "OpenXR layouts: " + string.Join(" ", WorldLayer.Layout));
+        Check(WorldLayer.Layout is [64, 40], "OpenXR view layouts: " + string.Join(" ", WorldLayer.Layout));
         Check(WorldLayer.Fit((1.25f, 1.15f), 1344, 1344) == (1.25f, 1.25f) && WorldLayer.Fit((1, 1), 1600, 800) == (2, 1),
             "the window shape decides the vertical field of view");
         using var bridge = new NativePoseBridge("_test");
         Check(!bridge.Hooked && bridge.Publish(ahead, right, 100, 1) == 1 && bridge.Publish(ahead, right, 100, 1) == 2, "poses are numbered from one");
+        WorldShaderCheck();
     }
+
+    static void WorldShaderCheck() => Offscreen(() =>
+    {
+        Renderer.EnableSky = false;
+        Renderer.ClearColor = Color.Black;
+        var look = new Look();
+        var camPose = new Pose(new Vec3(1.2f, 1.6f, -.4f), Quat.Identity);
+        look.Enter(camPose, 0);
+
+        // Top half: empty sky (alpha = 0, dark void rgb).
+        // Bottom-left: vivid red (alpha = 255). Bottom-right: vivid yellow (alpha = 255).
+        var leftColors = new Color32[64 * 64];
+        var rightColors = new Color32[64 * 64];
+        for (int py = 0; py < 64; py++)
+            for (int px = 0; px < 64; px++)
+            {
+                bool sky = py < 32;
+                leftColors[py * 64 + px] = sky ? new Color32(10, 12, 18, 0)
+                    : px < 32 ? new Color32(230, 20, 20, 255) : new Color32(230, 220, 20, 255);
+                rightColors[py * 64 + px] = new Color32(20, 230, 20, 255);
+            }
+        var leftTex = Tex.FromColors(leftColors, 64, 64, true);
+        var rightTex = Tex.FromColors(rightColors, 64, 64, true);
+        leftTex.AddressMode = rightTex.AddressMode = TexAddress.Clamp;
+
+        var mat = WorldLayer.CreateMaterial();
+        WorldLayer.ApplyMaterial(mat, leftTex, rightTex, camPose, camPose, 1f, 1f, look, true);
+
+        var fgMat = Material.Unlit.Copy();
+        fgMat[MatParamName.ColorTint] = new Color(.1f, .2f, .95f);
+
+        var rt = Tex.RenderTarget(64, 64, 1, TexFormat.Rgba32, TexFormat.Depth32);
+        var pixels = new Color32[64 * 64];
+        Renderer.SkyMaterial = mat;
+        Renderer.EnableSky = true;
+        for (int step = 0; step < 3; step++)
+            SK.Step(() =>
+            {
+                // Foreground object at center, simulating hands/weapons in front of the single-layer world.
+                Mesh.Cube.Draw(fgMat, Matrix.TS(camPose.position + camPose.Forward * 1.5f, .35f));
+                if (step == 1) Renderer.RenderTo(rt, camPose.ToMatrix(), Matrix.Perspective(90f, 1f, .02f, 50f));
+            });
+        rt.GetColorData(ref pixels);
+        var skyPx = pixels[8 * 64 + 32];     // upper center: sky replaced with bright blue sky dome
+        var worldL = pixels[56 * 64 + 8];    // lower left: red Dota world geometry (exact sRGB)
+        var worldR = pixels[56 * 64 + 56];   // lower right: yellow Dota world geometry (proves X axis not mirrored)
+        var handPx = pixels[32 * 64 + 32];   // dead center: blue foreground cube over world
+        Check(skyPx.b > skyPx.r && skyPx.b > 110, $"single-layer shader replaces sky void with 3D sky ({skyPx.r},{skyPx.g},{skyPx.b})");
+        Check(worldL.r > 210 && worldL.g < 35 && worldL.b < 35, $"single-layer shader projects lower-left sRGB ({worldL.r},{worldL.g},{worldL.b})");
+        Check(worldR.r > 210 && worldR.g > 200 && worldR.b < 35, $"single-layer shader projects lower-right unmirrored ({worldR.r},{worldR.g},{worldR.b})");
+        Check(handPx.b > 180 && handPx.r < 90, $"foreground hands/weapons draw cleanly over world ({handPx.r},{handPx.g},{handPx.b})");
+    });
 
     [StructLayout(LayoutKind.Sequential)]
     struct Desc { public uint Width, Height, Mips, Array, Format, Samples, Quality, Usage, Bind, Cpu, Misc; }
@@ -159,10 +212,10 @@ static unsafe class EyeChecks
         }
     }
 
-    static void Offscreen(Action action)
+    static void Offscreen(Action action, LogLevel log = LogLevel.Warning)
     {
         Check(SK.Initialize(new SKSettings { appName = "Eye checks", mode = AppMode.Offscreen,
-            noFlatscreenFallback = true, logFilter = LogLevel.Warning }), "D3D11");
+            noFlatscreenFallback = true, logFilter = log }), "D3D11");
         try { action(); }
         finally { SK.Shutdown(); }
     }
@@ -197,7 +250,9 @@ static unsafe class EyeChecks
             for (int eye = 0; eye < 2; eye++)
             {
                 var pixel = Read(texture, eye, 320, 240, 1, 1);
-                if (pixel[0] != (byte)id || pixel[1] != (byte)(id >> 8) || pixel[2] != (eye == 1 ? 255 : 0)) wrong++;
+                var sky = Read(texture, eye, 320, 10, 1, 1);
+                if (pixel[0] != (byte)id || pixel[1] != (byte)(id >> 8) || pixel[2] != (eye == 1 ? 255 : 0) || pixel[3] != 255) wrong++;
+                if (sky[3] != 0) wrong++;
             }
         }
         bridge.Idle();

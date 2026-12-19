@@ -1,12 +1,20 @@
 using System.Buffers.Binary;
 using System.Diagnostics;
+using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
+using StereoKit;
 
 namespace QuestRange;
 
 enum Kind { None, Bow, Blade }
+
+// Visible enemy unit relative to the local hero origin, sent by the local Lua addon over VConsole.
+// Kind: 1 = creep/basic, 2 = hero, 3 = building.
+readonly record struct EnemyUnit(Vec3 Offset, float Hp, int Kind, float Radius, float Top);
+
+sealed record EnemySnapshot(float Reach, EnemyUnit[] Units, long ReceivedAt);
 
 // Yaw is the Dota camera yaw: the hero's facing when first person starts.
 record State(bool Eye, int Rapid, int Cooldown, Kind Kind, int Hero, Attack Attack, int Yaw);
@@ -37,10 +45,13 @@ sealed class Workshop : IDisposable
     readonly Stopwatch clock = Stopwatch.StartNew();
     readonly Task reader;
     volatile State? state;
+    volatile EnemySnapshot? enemies;
     volatile ushort version;
     long nextPing, lastReply;
     int contact;
     public bool TakeContact() => Interlocked.Exchange(ref contact, 0) != 0;
+
+    public EnemySnapshot? Units => enemies is { } s && Environment.TickCount64 - s.ReceivedAt < 1000 ? s : null;
 
     public Workshop()
     {
@@ -131,6 +142,7 @@ sealed class Workshop : IDisposable
             if (type != "PRNT" || body.Length < 29) continue;
             string line = Encoding.UTF8.GetString(body, 28, body.Length - 28).TrimEnd('\0', '\r', '\n', ' ');
             if (line == $"QUEST_HIT {nonce}") Interlocked.Exchange(ref contact, 1);
+            if (ParseUnits(line, nonce) is EnemySnapshot u) enemies = u;
             if (Parse(line, nonce) is State s)
             {
                 Interlocked.Exchange(ref lastReply, clock.ElapsedMilliseconds);
@@ -139,12 +151,40 @@ sealed class Workshop : IDisposable
         }
     }
 
+    // QUEST_UNITS nonce reach dx,dy,dz,hp1000,kind,radius,top;...  (or '-' when none)
+    internal static EnemySnapshot? ParseUnits(string line, int nonce)
+    {
+        if (!line.StartsWith("QUEST_UNITS ", StringComparison.Ordinal)) return null;
+        var parts = line.Split(' ');
+        if (parts.Length != 4 || parts[1] != nonce.ToString(CultureInfo.InvariantCulture)
+            || !float.TryParse(parts[2], NumberStyles.Float, CultureInfo.InvariantCulture, out float reach)
+            || reach < 0) return null;
+        if (parts[3] == "-") return new EnemySnapshot(reach, [], Environment.TickCount64);
+        var entries = parts[3].Split(';', StringSplitOptions.RemoveEmptyEntries);
+        var list = new List<EnemyUnit>(entries.Length);
+        foreach (var entry in entries)
+        {
+            var f = entry.Split(',');
+            if (f.Length != 7
+                || !float.TryParse(f[0], NumberStyles.Float, CultureInfo.InvariantCulture, out float dx)
+                || !float.TryParse(f[1], NumberStyles.Float, CultureInfo.InvariantCulture, out float dy)
+                || !float.TryParse(f[2], NumberStyles.Float, CultureInfo.InvariantCulture, out float dz)
+                || !int.TryParse(f[3], NumberStyles.Integer, CultureInfo.InvariantCulture, out int hp)
+                || !int.TryParse(f[4], NumberStyles.Integer, CultureInfo.InvariantCulture, out int kind)
+                || !float.TryParse(f[5], NumberStyles.Float, CultureInfo.InvariantCulture, out float radius)
+                || !float.TryParse(f[6], NumberStyles.Float, CultureInfo.InvariantCulture, out float top))
+                continue;
+            list.Add(new EnemyUnit(new Vec3(dx, dy, dz), Math.Clamp(hp / 1000f, 0f, 1f), kind, radius, top));
+        }
+        return new EnemySnapshot(reach, list.ToArray(), Environment.TickCount64);
+    }
+
     // QUEST_RANGE nonce eye rapid_s cooldown_s kind hero wait_ms period_ms lock result yaw
     internal static State? Parse(string line, int nonce)
     {
         if (line.Split(' ') is not ["QUEST_RANGE", var n, var eye, var r, var c, var k, var h,
             var w, var p, var block, var result, var y]
-            || n != nonce.ToString(System.Globalization.CultureInfo.InvariantCulture) || eye is not ("0" or "1")
+            || n != nonce.ToString(CultureInfo.InvariantCulture) || eye is not ("0" or "1")
             || !int.TryParse(r, out var rapid) || !int.TryParse(c, out var cooldown)
             || !int.TryParse(k, out var kind) || kind is < 0 or > 2 || !int.TryParse(h, out var hero)
             || !int.TryParse(w, out int wait) || !int.TryParse(p, out int period) || wait < 0 || period < wait

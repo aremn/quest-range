@@ -25,11 +25,11 @@ DOTA_UNIT_TARGET_FLAG_FOW_VISIBLE, DOTA_UNIT_TARGET_FLAG_NO_INVIS, DOTA_UNIT_TAR
 FIND_CLOSEST, ACT_DOTA_ATTACK = 1, 1503
 function print(line) printed = line end
 
-local think
+local think, unitsThink
 GameRules = { SetCustomGameSetupTimeout=noop, SetHeroSelectionTime=noop, SetPreGameTime=noop,
     SetStrategyTime=noop, SetShowcaseTime=noop,
     GetGameTime=function() return time end, IsGamePaused=function() return false end,
-    GetGameModeEntity=function() return { SetContextThink=function(_, _, fn) think=fn end, SetCustomGameForceHero=function(_, name) forced = name end } end }
+    GetGameModeEntity=function() return { SetContextThink=function(_, name, fn) if name == "QuestRangeUnits" then unitsThink=fn else think=fn end end, SetCustomGameForceHero=function(_, name) forced = name end } end }
 Convars = { RegisterCommand=function(_, name, fn) assert(name == "quest_range"); cmd = fn end }
 CustomGameEventManager = {
     Send_ServerToPlayer=function(_, _, name, data) event = {name, data} end
@@ -38,7 +38,7 @@ CustomGameEventManager = {
 local id, ranged, disarmed, forward, hidden = 6, true, false, Vector(1, 0, 0), false
 local struck, projectile, moved, reach, gestures
 local hero = {
-    GetHeroID=function() return id end, IsRangedAttacker=function() return ranged end, IsAlive=yes,
+    GetHeroID=function() return id end, IsRangedAttacker=function() return ranged end, IsAlive=yes, IsNull=no,
     IsStunned=no, IsDisarmed=function() return disarmed end, IsChanneling=no, GetTeamNumber=function() return 2 end,
     CanEntityBeSeenByMyTeam=yes, GetAbsOrigin=function() return Vector(0, 0, 0) end, GetHullRadius=function() return 24 end,
     GetForwardVector=function() return forward end, Stop=noop,
@@ -61,7 +61,8 @@ local function removeModifier(self, name) assert(self.mod == name); self.mod = n
 hero.AddNewModifier, hero.RemoveModifierByName = addModifier, removeModifier
 PlayerResource = { SetCustomTeamAssignment=noop, GetSelectedHeroEntity=function() return selected end, GetPlayer=yes }
 local function unit(x, y, invulnerable)
-    return { IsAlive=yes, IsInvulnerable=function() return invulnerable end, IsBuilding=no, IsHero=no,
+    return { IsAlive=yes, IsNull=no, IsInvulnerable=function() return invulnerable end, IsBuilding=no, IsHero=no,
+        GetHealth=function() return 300 end, GetMaxHealth=function() return 400 end,
         GetHullRadius=function() return 16 end, GetAbsOrigin=function() return Vector(x, y, 0) end }
 end
 local ahead, far = unit(0, 120), unit(0, 600)
@@ -285,6 +286,10 @@ assert(#spawned == 3 and #orders == 5, "only the defeated opponent returns")
 hero.GetAbsOrigin = homeOrigin
 think()
 assert(stops == 4, "stop at the base")
+assert(unitsThink() == .06 and printed:match("^QUEST_UNITS 7 174 0,120,0,750,1,16,130$"), printed)
+enemies = {}
+assert(unitsThink() == .06 and printed == "QUEST_UNITS 7 174 -", printed)
+enemies = { ahead }
 -- The map view switches heroes: the new one takes the old one's place, gold and experience.
 local replaced, removed, archerHidden, movedTo, pendingPrecache
 local drowPos = Vector(999, 999, 0)
