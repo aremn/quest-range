@@ -69,6 +69,10 @@ int main(int argc, char** argv) {
             &device, nullptr, &ctx))) return 2;
     ID3D11RenderTargetView *view = nullptr, *unused = nullptr;
     ID3D11Texture2D* eye = MakeTarget(device, 640, 480, &view);
+    ID3D11RenderTargetView* skyColorView = nullptr;
+    ID3D11Texture2D* skyColor = MakeTarget(device, 640, 64, &skyColorView);
+    const float black[4] = {0.f, 0.f, 0.f, 1.f};
+    ctx->ClearRenderTargetView(skyColorView, black);
     ID3D11Texture2D* depth = MakeDepth(device, ctx, 640, 480);
     ID3D11Texture2D* loads[2] = {MakeTarget(device, 4096, 4096, &unused), MakeTarget(device, 4096, 4096, &unused)};
 
@@ -94,11 +98,15 @@ int main(int argc, char** argv) {
         for (int i = 0; i < 2; ++i) {
             const float color[4] = {(last & 255) / 255.f, ((last >> 8) & 255) / 255.f, i ? 1.f : 0.f, 1};
             ctx->ClearRenderTargetView(view, color);
+            // Simulate Dota's black sky void in the top 64 rows so border color dilation is exercised on GPU.
+            ctx->CopySubresourceRegion(eye, 0, 0, 0, 0, skyColor, 0, nullptr);
             exporter.CopyEye(ctx, eye, depth, i, poses.Ring());
         }
         exporter.Publish(ctx, last, poses.Ring());
         poses.WriteTelemetry(last, 0, 0, 0, static_cast<uint32_t>(++frames), qr::kModeStereo);
     }
+    skyColorView->Release();
+    skyColor->Release();
     depth->Release();
     std::printf("pairs=%llu repeats=%llu last=%llu\n", exporter.Published(), repeats, last);
     return exporter.Published() > 0 ? 0 : 1;

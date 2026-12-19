@@ -111,65 +111,71 @@ float4 sample_eye(bool isRight, float2 uv) {
         : eye_left.Sample(eye_left_s, saturate(uv));
 }
 
-// Fast 5-tap Catmull-Rom bicubic upscale + AMD FidelityFX CAS (Contrast Adaptive Sharpening).
-// Keeps texture detail sharp at 2576x2696 VR output while preventing ringing on sharp edges.
+static const float kBorderAlpha = 0.06;
+
+// Fast 5-tap Catmull-Rom bicubic upscale + true 1-texel AMD FidelityFX CAS.
+// Keeps tree foliage, bark, and terrain crisp at 2576x2696 VR output with zero dark halos or coarse ringing.
 float4 sample_upscale_cas(bool isRight, float2 uv, float sharpStrength) {
     float2 size = texel_size.zw;
     float2 inv  = texel_size.xy;
+    float4 base;
     if (size.x < 2.0 || size.y < 2.0) {
-        return sample_eye(isRight, uv);
-    }
-    // 5-tap Catmull-Rom bicubic
-    float2 samplePos = uv * size;
-    float2 texPos1   = floor(samplePos - 0.5) + 0.5;
-    float2 f         = samplePos - texPos1;
-    float2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
-    float2 w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
-    float2 w2 = f * (0.5 + f * (2.0 - 1.5 * f));
-    float2 w3 = f * f * (-0.5 + 0.5 * f);
+        base = sample_eye(isRight, uv);
+    } else {
+        // 5-tap Catmull-Rom bicubic
+        float2 samplePos = uv * size;
+        float2 texPos1   = floor(samplePos - 0.5) + 0.5;
+        float2 f         = samplePos - texPos1;
+        float2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
+        float2 w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
+        float2 w2 = f * (0.5 + f * (2.0 - 1.5 * f));
+        float2 w3 = f * f * (-0.5 + 0.5 * f);
 
-    float2 w12      = w1 + w2;
-    float2 offset12 = w2 / max(w12, 1e-4);
+        float2 w12      = w1 + w2;
+        float2 offset12 = w2 / max(w12, 1e-4);
 
-    float2 tc0  = (texPos1 - 1.0) * inv;
-    float2 tc3  = (texPos1 + 2.0) * inv;
-    float2 tc12 = (texPos1 + offset12) * inv;
+        float2 tc0  = (texPos1 - 1.0) * inv;
+        float2 tc3  = (texPos1 + 2.0) * inv;
+        float2 tc12 = (texPos1 + offset12) * inv;
 
-    float4 sTop   = sample_eye(isRight, float2(tc12.x, tc0.y));
-    float4 sLeft  = sample_eye(isRight, float2(tc0.x,  tc12.y));
-    float4 sMid   = sample_eye(isRight, float2(tc12.x, tc12.y));
-    float4 sRight = sample_eye(isRight, float2(tc3.x,  tc12.y));
-    float4 sBot   = sample_eye(isRight, float2(tc12.x, tc3.y));
+        float4 sTop   = sample_eye(isRight, float2(tc12.x, tc0.y));
+        float4 sLeft  = sample_eye(isRight, float2(tc0.x,  tc12.y));
+        float4 sMid   = sample_eye(isRight, float2(tc12.x, tc12.y));
+        float4 sRight = sample_eye(isRight, float2(tc3.x,  tc12.y));
+        float4 sBot   = sample_eye(isRight, float2(tc12.x, tc3.y));
 
-    float wTop   = w12.x * w0.y;
-    float wLeft  = w0.x  * w12.y;
-    float wMid   = w12.x * w12.y;
-    float wRight = w3.x  * w12.y;
-    float wBot   = w12.x * w3.y;
-    float wSum   = wTop + wLeft + wMid + wRight + wBot;
+        float wTop   = w12.x * w0.y;
+        float wLeft  = w0.x  * w12.y;
+        float wMid   = w12.x * w12.y;
+        float wRight = w3.x  * w12.y;
+        float wBot   = w12.x * w3.y;
+        float wSum   = wTop + wLeft + wMid + wRight + wBot;
 
-    float4 bicubic = (sTop * wTop + sLeft * wLeft + sMid * wMid + sRight * wRight + sBot * wBot) / max(wSum, 1e-4);
-    // Clamp against neighborhood bounds to eliminate Catmull-Rom halo ringing on high-contrast silhouettes.
-    float4 minN = min(sMid, min(min(sTop, sBot), min(sLeft, sRight)));
-    float4 maxN = max(sMid, max(max(sTop, sBot), max(sLeft, sRight)));
-    float4 base = clamp(bicubic, minN, maxN);
+        float4 bicubic = (sTop * wTop + sLeft * wLeft + sMid * wMid + sRight * wRight + sBot * wBot) / max(wSum, 1e-4);
+        // Clamp against neighborhood bounds to eliminate Catmull-Rom halo ringing on high-contrast silhouettes.
+        float4 minN = min(sMid, min(min(sTop, sBot), min(sLeft, sRight)));
+        float4 maxN = max(sMid, max(max(sTop, sBot), max(sLeft, sRight)));
+        base = clamp(bicubic, minN, maxN);
 
-    if (sharpStrength > 0.001) {
-        // AMD FidelityFX CAS on RGB (strictly skips sky silhouettes so alpha edges stay silky smooth).
-        float3 c = base.rgb;
-        float3 n = sTop.rgb;
-        float3 s = sBot.rgb;
-        float3 w = sLeft.rgb;
-        float3 e = sRight.rgb;
-        float3 mn = min(c, min(min(n, s), min(w, e)));
-        float3 mx = max(c, max(max(n, s), max(w, e)));
-        // Soft knee avoids amplifying noise or aliased high-contrast edges.
-        float3 amp = saturate(min(mn, 1.0 - mx) / max(mx, 1e-4));
-        float3 weight = sqrt(amp) * (-0.125 * sharpStrength);
-        float3 sharpened = (c + (n + s + w + e) * weight) / max(1.0 + 4.0 * weight, 1e-4);
-        // Only apply sharpening on solid world interior (not on feathered sky silhouette pixels).
-        float interior = smoothstep(0.65, 0.98, minN.a);
-        base.rgb = saturate(lerp(c, sharpened, interior));
+        float worldCov = saturate((base.a - kBorderAlpha) / (1.0 - kBorderAlpha));
+        if (sharpStrength > 0.001 && worldCov > 0.25) {
+            // True symmetric +/-1 texel cross taps (L1-resident inside the 4x4 bicubic footprint).
+            // Works cleanly right up to tree leaf edges because 1px sky borders carry dilated foreground RGB (alpha >= 0.06).
+            float4 cn = sample_eye(isRight, uv + float2(0.0, -inv.y));
+            float4 cs = sample_eye(isRight, uv + float2(0.0,  inv.y));
+            float4 cw = sample_eye(isRight, uv + float2(-inv.x, 0.0));
+            float4 ce = sample_eye(isRight, uv + float2( inv.x, 0.0));
+            float minA = min(min(cn.a, cs.a), min(cw.a, ce.a));
+            float valid = smoothstep(0.03, 0.055, minA) * smoothstep(0.25, 0.70, worldCov);
+
+            float3 c  = base.rgb;
+            float3 mn = min(c, min(min(cn.rgb, cs.rgb), min(cw.rgb, ce.rgb)));
+            float3 mx = max(c, max(max(cn.rgb, cs.rgb), max(cw.rgb, ce.rgb)));
+            float3 amp = saturate(min(mn, 1.0 - mx) / max(mx, 1e-4));
+            float3 weight = sqrt(amp) * (-0.155 * sharpStrength);
+            float3 sharpened = (c + (cn.rgb + cs.rgb + cw.rgb + ce.rgb) * weight) / max(1.0 + 4.0 * weight, 1e-4);
+            base.rgb = saturate(lerp(c, sharpened, valid));
+        }
     }
     return base;
 }
@@ -210,10 +216,12 @@ float4 ps(psIn input) : SV_TARGET {
 
     float3 sky = procedural_sky(dir);
     float3 worldRgb = vr_color_polish(dota.rgb);
-    float worldMask = inBounds * dota.a;
-    // Preserve bright spells, tower beams and sparks drawn over empty sky without bringing back dark void clouds.
+    float worldMask = inBounds * saturate((dota.a - kBorderAlpha) / (1.0 - kBorderAlpha));
+    // Preserve bright spells, tower beams and sparks over deep sky (alpha == 0) while preventing dilated
+    // tree-border colors (alpha >= kBorderAlpha) from adding a green halo onto the sky.
+    float isDeepSky = (1.0 - smoothstep(0.004, 0.025, dota.a)) * inBounds;
     float peak = max(dota.r, max(dota.g, dota.b));
-    float particleGlow = smoothstep(0.09, 0.30, peak) * inBounds;
+    float particleGlow = smoothstep(0.10, 0.32, peak) * isDeepSky;
     float3 skyBg = sky + dota.rgb * particleGlow;
     return float4(lerp(skyBg, worldRgb, worldMask), 1.0);
 }

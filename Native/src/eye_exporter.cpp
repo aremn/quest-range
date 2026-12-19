@@ -32,13 +32,16 @@ DXGI_FORMAT DepthSrvFormat(DXGI_FORMAT format) {
 }
 
 // Single-pass D3D11 Compute Shader:
-// 1) NVIDIA FXAA 3.11-style quality anti-aliasing on sRGB eye color (eliminates VR edge shimmer & staircasing).
-// 2) Hardware-depth world/sky mask in alpha with 3x3 silhouette coverage AA and soft far-horizon dissolve.
+// 1) Depth-aware NVIDIA FXAA 3.11 (never bleeds black sky void into tree leaves; crisp subpixel blend for foliage).
+// 2) Foreground color dilation into the 1px sky border (alpha sentinel 0.06 -> worldMask 0.0) + non-eroding
+//    morphological staircase-corner AA so thin 1px pine needles stay solid with zero black or glowing halos.
 const char kDepthMaskCs[] = R"HLSL(
 Texture2D<float4> srcColor : register(t0);
 Texture2D<float>  srcDepth : register(t1);
 SamplerState      linClamp : register(s0);
 RWTexture2D<unorm float4> dstOut : register(u0);
+
+static const float kBorderAlpha = 0.06;
 
 float luma(float3 c) {
     return dot(c, float3(0.299, 0.587, 0.114));
@@ -51,6 +54,10 @@ float depthMaskAt(int2 p, int2 maxCoord) {
     return nearZero * nearOne;
 }
 
+float3 loadColor(int2 p, int2 maxCoord) {
+    return srcColor.Load(int3(clamp(p, int2(0, 0), maxCoord), 0)).rgb;
+}
+
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
     uint w, h;
@@ -59,132 +66,188 @@ void main(uint3 id : SV_DispatchThreadID) {
 
     int2 ip = int2(id.xy);
     int2 maxCoord = int2(w - 1, h - 1);
+    float2 frameSize = float2((float)w, (float)h);
     float2 rcpFrame = float2(1.0 / (float)w, 1.0 / (float)h);
     float2 uv = (float2(ip) + 0.5) * rcpFrame;
 
-    // --- 1. FXAA 3.11 Quality on sRGB eye color ---
-    float3 rgbM  = srcColor.Load(int3(ip, 0)).rgb;
-    float3 rgbN  = srcColor.Load(int3(clamp(ip + int2( 0, -1), int2(0, 0), maxCoord), 0)).rgb;
-    float3 rgbS  = srcColor.Load(int3(clamp(ip + int2( 0,  1), int2(0, 0), maxCoord), 0)).rgb;
-    float3 rgbW  = srcColor.Load(int3(clamp(ip + int2(-1,  0), int2(0, 0), maxCoord), 0)).rgb;
-    float3 rgbE  = srcColor.Load(int3(clamp(ip + int2( 1,  0), int2(0, 0), maxCoord), 0)).rgb;
+    // --- 1. Hardware-depth 3x3 neighborhood ---
+    float aC  = depthMaskAt(ip, maxCoord);
+    float aN  = depthMaskAt(ip + int2( 0, -1), maxCoord);
+    float aS  = depthMaskAt(ip + int2( 0,  1), maxCoord);
+    float aW  = depthMaskAt(ip + int2(-1,  0), maxCoord);
+    float aE  = depthMaskAt(ip + int2( 1,  0), maxCoord);
+    float aNW = depthMaskAt(ip + int2(-1, -1), maxCoord);
+    float aNE = depthMaskAt(ip + int2( 1, -1), maxCoord);
+    float aSW = depthMaskAt(ip + int2(-1,  1), maxCoord);
+    float aSE = depthMaskAt(ip + int2( 1,  1), maxCoord);
 
-    float lumaM = luma(rgbM);
-    float lumaN = luma(rgbN);
-    float lumaS = luma(rgbS);
-    float lumaW = luma(rgbW);
-    float lumaE = luma(rgbE);
+    float aMin4 = min(aC, min(min(aN, aS), min(aW, aE)));
+    float aMin8 = min(aMin4, min(min(aNW, aNE), min(aSW, aSE)));
+    float aMax8 = max(aC, max(max(max(aN, aS), max(aW, aE)), max(max(aNW, aNE), max(aSW, aSE))));
 
-    float rangeMin = min(lumaM, min(min(lumaN, lumaS), min(lumaW, lumaE)));
-    float rangeMax = max(lumaM, max(max(lumaN, lumaS), max(lumaW, lumaE)));
-    float range = rangeMax - rangeMin;
+    float3 rgbM = loadColor(ip, maxCoord);
 
+    // Case A: Deep sky (no solid world in 3x3). Keep raw color + alpha=0 so bright spells over sky glow untouched.
+    if (aC < 0.05 && aMax8 < 0.5) {
+        dstOut[id.xy] = float4(rgbM, 0.0);
+        return;
+    }
+
+    float3 rgbN  = loadColor(ip + int2( 0, -1), maxCoord);
+    float3 rgbS  = loadColor(ip + int2( 0,  1), maxCoord);
+    float3 rgbW  = loadColor(ip + int2(-1,  0), maxCoord);
+    float3 rgbE  = loadColor(ip + int2( 1,  0), maxCoord);
+    float3 rgbNW = loadColor(ip + int2(-1, -1), maxCoord);
+    float3 rgbNE = loadColor(ip + int2( 1, -1), maxCoord);
+    float3 rgbSW = loadColor(ip + int2(-1,  1), maxCoord);
+    float3 rgbSE = loadColor(ip + int2( 1,  1), maxCoord);
+
+    // Case B: 1px sky border next to world geometry (especially tree foliage).
+    // Dilate neighboring solid world RGB into the border pixel so bilinear/Catmull-Rom never blends black void
+    // into leaves, and apply gentle morphological coverage only on diagonal staircase notches.
+    if (aC < 0.05) {
+        float peakM = max(rgbM.r, max(rgbM.g, rgbM.b));
+        if (peakM > 0.45) {
+            dstOut[id.xy] = float4(rgbM, 0.0);
+            return;
+        }
+        float3 sumRgb = 0.0;
+        float  sumW   = 0.0;
+        if (aN  >= 0.5) { sumRgb += rgbN  * 2.0; sumW += 2.0; }
+        if (aS  >= 0.5) { sumRgb += rgbS  * 2.0; sumW += 2.0; }
+        if (aW  >= 0.5) { sumRgb += rgbW  * 2.0; sumW += 2.0; }
+        if (aE  >= 0.5) { sumRgb += rgbE  * 2.0; sumW += 2.0; }
+        if (aNW >= 0.5) { sumRgb += rgbNW;       sumW += 1.0; }
+        if (aNE >= 0.5) { sumRgb += rgbNE;       sumW += 1.0; }
+        if (aSW >= 0.5) { sumRgb += rgbSW;       sumW += 1.0; }
+        if (aSE >= 0.5) { sumRgb += rgbSE;       sumW += 1.0; }
+        float3 dilatedRgb = (sumW > 0.0) ? (sumRgb / sumW) : rgbM;
+
+        float corner = max(max(aN * aW, aN * aE), max(aS * aW, aS * aE));
+        float cardCount = aN + aS + aW + aE;
+        float notchCov = (corner > 0.5) ? saturate(0.18 + 0.16 * max(cardCount - 2.0, 0.0)) : 0.0;
+        float borderAlpha = kBorderAlpha + notchCov * (1.0 - kBorderAlpha);
+        dstOut[id.xy] = float4(dilatedRgb, borderAlpha);
+        return;
+    }
+
+    // --- 2. Case C: Solid world pixel — Depth-safe FXAA 3.11 (strictly never samples black sky void) ---
     float3 aaRgb = rgbM;
-    if (range >= max(0.0312, rangeMax * 0.125)) {
-        float lumaNW = luma(srcColor.Load(int3(clamp(ip + int2(-1, -1), int2(0, 0), maxCoord), 0)).rgb);
-        float lumaNE = luma(srcColor.Load(int3(clamp(ip + int2( 1, -1), int2(0, 0), maxCoord), 0)).rgb);
-        float lumaSW = luma(srcColor.Load(int3(clamp(ip + int2(-1,  1), int2(0, 0), maxCoord), 0)).rgb);
-        float lumaSE = luma(srcColor.Load(int3(clamp(ip + int2( 1,  1), int2(0, 0), maxCoord), 0)).rgb);
+    if (aMin8 > 0.5) {
+        float lumaM = luma(rgbM);
+        float lumaN = luma(rgbN);
+        float lumaS = luma(rgbS);
+        float lumaW = luma(rgbW);
+        float lumaE = luma(rgbE);
 
-        float lumaNS = lumaN + lumaS;
-        float lumaWE = lumaW + lumaE;
-        float lumaCornersW = lumaNW + lumaSW;
-        float lumaCornersE = lumaNE + lumaSE;
-        float lumaCornersN = lumaNW + lumaNE;
-        float lumaCornersS = lumaSW + lumaSE;
+        float rangeMin = min(lumaM, min(min(lumaN, lumaS), min(lumaW, lumaE)));
+        float rangeMax = max(lumaM, max(max(lumaN, lumaS), max(lumaW, lumaE)));
+        float range = rangeMax - rangeMin;
 
-        float edgeHorz = abs(-2.0 * lumaW + lumaCornersW) + abs(-2.0 * lumaM + lumaNS) * 2.0 + abs(-2.0 * lumaE + lumaCornersE);
-        float edgeVert = abs(-2.0 * lumaN + lumaCornersN) + abs(-2.0 * lumaM + lumaWE) * 2.0 + abs(-2.0 * lumaS + lumaCornersS);
-        bool horzSpan = edgeHorz >= edgeVert;
+        if (range >= max(0.0312, rangeMax * 0.125)) {
+            float lumaNW = luma(rgbNW);
+            float lumaNE = luma(rgbNE);
+            float lumaSW = luma(rgbSW);
+            float lumaSE = luma(rgbSE);
 
-        float subpixLuma = (2.0 * (lumaNS + lumaWE) + (lumaCornersN + lumaCornersS)) * (1.0 / 12.0);
-        float subpixC = saturate(abs(subpixLuma - lumaM) / range);
-        float subpixD = (-2.0 * subpixC + 3.0) * subpixC * subpixC;
-        float subpixBlend = subpixD * subpixD * 0.75;
+            float lumaNS = lumaN + lumaS;
+            float lumaWE = lumaW + lumaE;
+            float lumaCornersW = lumaNW + lumaSW;
+            float lumaCornersE = lumaNE + lumaSE;
+            float lumaCornersN = lumaNW + lumaNE;
+            float lumaCornersS = lumaSW + lumaSE;
 
-        float luma1 = horzSpan ? lumaN : lumaW;
-        float luma2 = horzSpan ? lumaS : lumaE;
-        float grad1 = abs(luma1 - lumaM);
-        float grad2 = abs(luma2 - lumaM);
-        bool is1Steepest = grad1 >= grad2;
-        float gradScaled = 0.25 * max(grad1, grad2);
+            float edgeHorz = abs(-2.0 * lumaW + lumaCornersW) + abs(-2.0 * lumaM + lumaNS) * 2.0 + abs(-2.0 * lumaE + lumaCornersE);
+            float edgeVert = abs(-2.0 * lumaN + lumaCornersN) + abs(-2.0 * lumaM + lumaWE) * 2.0 + abs(-2.0 * lumaS + lumaCornersS);
+            bool horzSpan = edgeHorz >= edgeVert;
 
-        float stepLen = horzSpan ? rcpFrame.y : rcpFrame.x;
-        float lumaLocalAvg;
-        if (is1Steepest) {
-            stepLen = -stepLen;
-            lumaLocalAvg = 0.5 * (luma1 + lumaM);
-        } else {
-            lumaLocalAvg = 0.5 * (luma2 + lumaM);
-        }
+            // Crisp VR subpixel cap (0.42 vs default 0.75): smooths staircasing without mushing tree bark & leaves.
+            float subpixLuma = (2.0 * (lumaNS + lumaWE) + (lumaCornersN + lumaCornersS)) * (1.0 / 12.0);
+            float subpixC = saturate(abs(subpixLuma - lumaM) / range);
+            float subpixD = (-2.0 * subpixC + 3.0) * subpixC * subpixC;
+            float subpixBlend = subpixD * subpixD * 0.42;
 
-        float2 curUv = uv;
-        if (horzSpan) curUv.y += stepLen * 0.5;
-        else          curUv.x += stepLen * 0.5;
+            float luma1 = horzSpan ? lumaN : lumaW;
+            float luma2 = horzSpan ? lumaS : lumaE;
+            float grad1 = abs(luma1 - lumaM);
+            float grad2 = abs(luma2 - lumaM);
+            bool is1Steepest = grad1 >= grad2;
+            float gradScaled = 0.25 * max(grad1, grad2);
 
-        float2 offset = horzSpan ? float2(rcpFrame.x, 0.0) : float2(0.0, rcpFrame.y);
-        float2 uv1 = curUv - offset;
-        float2 uv2 = curUv + offset;
-
-        float lumaEnd1 = luma(srcColor.SampleLevel(linClamp, uv1, 0).rgb) - lumaLocalAvg;
-        float lumaEnd2 = luma(srcColor.SampleLevel(linClamp, uv2, 0).rgb) - lumaLocalAvg;
-        bool reached1 = abs(lumaEnd1) >= gradScaled;
-        bool reached2 = abs(lumaEnd2) >= gradScaled;
-        bool reachedBoth = reached1 && reached2;
-
-        static const float kSteps[6] = { 1.0, 1.5, 2.0, 2.0, 4.0, 8.0 };
-        [unroll]
-        for (int s = 0; s < 6; s++) {
-            if (reachedBoth) break;
-            if (!reached1) {
-                uv1 -= offset * kSteps[s];
-                lumaEnd1 = luma(srcColor.SampleLevel(linClamp, uv1, 0).rgb) - lumaLocalAvg;
-                reached1 = abs(lumaEnd1) >= gradScaled;
+            float stepLen = horzSpan ? rcpFrame.y : rcpFrame.x;
+            float lumaLocalAvg;
+            if (is1Steepest) {
+                stepLen = -stepLen;
+                lumaLocalAvg = 0.5 * (luma1 + lumaM);
+            } else {
+                lumaLocalAvg = 0.5 * (luma2 + lumaM);
             }
-            if (!reached2) {
-                uv2 += offset * kSteps[s];
-                lumaEnd2 = luma(srcColor.SampleLevel(linClamp, uv2, 0).rgb) - lumaLocalAvg;
-                reached2 = abs(lumaEnd2) >= gradScaled;
+
+            float2 curUv = uv;
+            if (horzSpan) curUv.y += stepLen * 0.5;
+            else          curUv.x += stepLen * 0.5;
+
+            float2 offset = horzSpan ? float2(rcpFrame.x, 0.0) : float2(0.0, rcpFrame.y);
+            float2 uv1 = curUv - offset;
+            float2 uv2 = curUv + offset;
+
+            float lumaEnd1 = luma(srcColor.SampleLevel(linClamp, uv1, 0).rgb) - lumaLocalAvg;
+            float lumaEnd2 = luma(srcColor.SampleLevel(linClamp, uv2, 0).rgb) - lumaLocalAvg;
+            bool reached1 = abs(lumaEnd1) >= gradScaled;
+            bool reached2 = abs(lumaEnd2) >= gradScaled;
+            bool reachedBoth = reached1 && reached2;
+
+            static const float kSteps[6] = { 1.0, 1.5, 2.0, 2.0, 4.0, 8.0 };
+            [unroll]
+            for (int s = 0; s < 6; s++) {
+                if (reachedBoth) break;
+                if (!reached1) {
+                    uv1 -= offset * kSteps[s];
+                    lumaEnd1 = luma(srcColor.SampleLevel(linClamp, uv1, 0).rgb) - lumaLocalAvg;
+                    reached1 = abs(lumaEnd1) >= gradScaled;
+                }
+                if (!reached2) {
+                    uv2 += offset * kSteps[s];
+                    lumaEnd2 = luma(srcColor.SampleLevel(linClamp, uv2, 0).rgb) - lumaLocalAvg;
+                    reached2 = abs(lumaEnd2) >= gradScaled;
+                }
+                reachedBoth = reached1 && reached2;
             }
-            reachedBoth = reached1 && reached2;
+
+            float dist1 = horzSpan ? (uv.x - uv1.x) : (uv.y - uv1.y);
+            float dist2 = horzSpan ? (uv2.x - uv.x) : (uv2.y - uv.y);
+            bool isDir1 = dist1 < dist2;
+            float distMin = min(dist1, dist2);
+            float spanLen = max(dist1 + dist2, 1e-5);
+            float pixelOffset = -distMin / spanLen + 0.5;
+
+            bool lumaMSmaller = lumaM < lumaLocalAvg;
+            bool goodSpan = ((isDir1 ? lumaEnd1 : lumaEnd2) < 0.0) != lumaMSmaller;
+            float finalOffset = max(goodSpan ? pixelOffset : 0.0, subpixBlend);
+
+            float2 finalUv = uv;
+            if (horzSpan) finalUv.y += finalOffset * stepLen;
+            else          finalUv.x += finalOffset * stepLen;
+
+            int2 targetIp = int2(clamp(floor(finalUv * frameSize), float2(0.0, 0.0), float2(maxCoord)));
+            if (depthMaskAt(targetIp, maxCoord) > 0.5) {
+                aaRgb = srcColor.SampleLevel(linClamp, finalUv, 0).rgb;
+            }
         }
-
-        float dist1 = horzSpan ? (uv.x - uv1.x) : (uv.y - uv1.y);
-        float dist2 = horzSpan ? (uv2.x - uv.x) : (uv2.y - uv.y);
-        bool isDir1 = dist1 < dist2;
-        float distMin = min(dist1, dist2);
-        float spanLen = max(dist1 + dist2, 1e-5);
-        float pixelOffset = -distMin / spanLen + 0.5;
-
-        bool lumaMSmaller = lumaM < lumaLocalAvg;
-        bool goodSpan = ((isDir1 ? lumaEnd1 : lumaEnd2) < 0.0) != lumaMSmaller;
-        float finalOffset = max(goodSpan ? pixelOffset : 0.0, subpixBlend);
-
-        float2 finalUv = uv;
-        if (horzSpan) finalUv.y += finalOffset * stepLen;
-        else          finalUv.x += finalOffset * stepLen;
-        aaRgb = srcColor.SampleLevel(linClamp, finalUv, 0).rgb;
     }
 
-    // --- 2. Hardware-depth world/sky mask with 3x3 silhouette coverage AA ---
-    float aC = depthMaskAt(ip, maxCoord);
-    float aN = depthMaskAt(ip + int2( 0, -1), maxCoord);
-    float aS = depthMaskAt(ip + int2( 0,  1), maxCoord);
-    float aW = depthMaskAt(ip + int2(-1,  0), maxCoord);
-    float aE = depthMaskAt(ip + int2( 1,  0), maxCoord);
-    float aMin = min(aC, min(min(aN, aS), min(aW, aE)));
-    float aMax = max(aC, max(max(aN, aS), max(aW, aE)));
-
-    float alpha = aC;
-    if (aMax - aMin > 0.25) {
-        float aNW = depthMaskAt(ip + int2(-1, -1), maxCoord);
-        float aNE = depthMaskAt(ip + int2( 1, -1), maxCoord);
-        float aSW = depthMaskAt(ip + int2(-1,  1), maxCoord);
-        float aSE = depthMaskAt(ip + int2( 1,  1), maxCoord);
-        alpha = (aC * 4.0 + (aN + aS + aW + aE) * 2.0 + (aNW + aNE + aSW + aSE)) * (1.0 / 16.0);
+    // --- 3. Non-eroding silhouette coverage (preserves thin 1px pine needles at 1.0, softens 45-deg tips) ---
+    float cov = aC;
+    bool isThin = (aN + aS < 0.5) || (aW + aE < 0.5);
+    if (!isThin && aC > 0.95 && aMin4 < 0.5) {
+        float skyCorner = max(max((1.0 - aN) * (1.0 - aW), (1.0 - aN) * (1.0 - aE)),
+                              max((1.0 - aS) * (1.0 - aW), (1.0 - aS) * (1.0 - aE)));
+        if (skyCorner > 0.5) {
+            cov = 0.82;
+        }
     }
-
-    dstOut[id.xy] = float4(aaRgb, alpha);
+    float outAlpha = kBorderAlpha + cov * (1.0 - kBorderAlpha);
+    dstOut[id.xy] = float4(aaRgb, outAlpha);
 }
 )HLSL";
 

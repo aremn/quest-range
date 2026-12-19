@@ -429,7 +429,8 @@ HRESULT __stdcall HookPresent(IDXGISwapChain* swapChain, UINT syncInterval, UINT
         }
     }
 
-    if (g_activeNativeMode.load(std::memory_order_acquire) == qr::kModeStereo) {
+    const bool stereoActive = (g_activeNativeMode.load(std::memory_order_acquire) == qr::kModeStereo);
+    if (stereoActive) {
         if (g_pass == Pass::Color && g_eye == 1 && g_d3dDevice) {
             ID3D11DeviceContext* ctx = nullptr;
             g_d3dDevice->GetImmediateContext(&ctx);
@@ -441,6 +442,9 @@ HRESULT __stdcall HookPresent(IDXGISwapChain* swapChain, UINT syncInterval, UINT
                 static_cast<unsigned long long>(g_incompletePairs));
         }
     }
+    // In VR stereo, WaitForPose already paces Dota to the headset's refresh rate.
+    // Overriding desktop VSync avoids 6ms monitor VBlank quantization when video_tools.txt keeps mat_vsync=1.
+    const UINT effectiveSync = stereoActive ? 0u : syncInterval;
     g_pass = Pass::Waiting;
     g_eye = 0;
 
@@ -502,7 +506,7 @@ HRESULT __stdcall HookPresent(IDXGISwapChain* swapChain, UINT syncInterval, UINT
                 double p95 = g_frameMs[g_frameMs.size() * 95 / 100];
                 double p99 = g_frameMs[g_frameMs.size() * 99 / 100];
                 qr::Logf("[Present] frames=%llu sync=%u dt_ms p50=%.2f p95=%.2f p99=%.2f (clientViews=%llu engineViews=%llu camBuilds=%llu)",
-                    static_cast<unsigned long long>(n), syncInterval, p50, p95, p99,
+                    static_cast<unsigned long long>(n), effectiveSync, p50, p95, p99,
                     static_cast<unsigned long long>(g_clientAddViewsCount.load(std::memory_order_relaxed)),
                     static_cast<unsigned long long>(g_engineAddViewsCount.load(std::memory_order_relaxed)),
                     static_cast<unsigned long long>(g_cameraBuildCount.load(std::memory_order_relaxed)));
@@ -512,7 +516,7 @@ HRESULT __stdcall HookPresent(IDXGISwapChain* swapChain, UINT syncInterval, UINT
         g_lastPresentQpc = now;
     }
 
-    return g_origPresent(swapChain, syncInterval, flags);
+    return g_origPresent(swapChain, effectiveSync, flags);
 }
 
 void* __fastcall HookClientAddViews(

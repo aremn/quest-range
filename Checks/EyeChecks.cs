@@ -136,16 +136,21 @@ static unsafe class EyeChecks
         var camPose = new Pose(new Vec3(1.2f, 1.6f, -.4f), Quat.Identity);
         look.Enter(camPose, 0);
 
-        // Top half: empty sky (alpha = 0, dark void rgb).
-        // Bottom-left: vivid red (alpha = 255). Bottom-right: vivid yellow (alpha = 255).
+        // Top half: empty sky (alpha = 0, dark void rgb), with a 1px dilated green tree border at py=31 (alpha=15).
+        // Bottom-left: vivid red (alpha = 255). Bottom-right: vivid yellow (alpha = 255), with green canopy strip at py=32..36.
         var leftColors = new Color32[64 * 64];
         var rightColors = new Color32[64 * 64];
         for (int py = 0; py < 64; py++)
             for (int px = 0; px < 64; px++)
             {
-                bool sky = py < 32;
-                leftColors[py * 64 + px] = sky ? new Color32(10, 12, 18, 0)
-                    : px < 32 ? new Color32(230, 20, 20, 255) : new Color32(230, 220, 20, 255);
+                if (py < 31)
+                    leftColors[py * 64 + px] = new Color32(10, 12, 18, 0);
+                else if (py == 31)
+                    leftColors[py * 64 + px] = new Color32(45, 195, 50, 15);
+                else if (py < 37)
+                    leftColors[py * 64 + px] = new Color32(45, 195, 50, 255);
+                else
+                    leftColors[py * 64 + px] = px < 32 ? new Color32(230, 20, 20, 255) : new Color32(230, 220, 20, 255);
                 rightColors[py * 64 + px] = new Color32(20, 230, 20, 255);
             }
         var leftTex = Tex.FromColors(leftColors, 64, 64, true);
@@ -171,10 +176,14 @@ static unsafe class EyeChecks
             });
         rt.GetColorData(ref pixels);
         var skyPx = pixels[8 * 64 + 32];     // upper center: sky replaced with bright blue sky dome
+        var borderPx = pixels[30 * 64 + 8];  // just above dilated green tree border: stays blue sky, no green/dark halo
+        var leafPx = pixels[34 * 64 + 8];    // green canopy strip: stays bright green with no dark bleed
         var worldL = pixels[56 * 64 + 8];    // lower left: red Dota world geometry (exact sRGB)
         var worldR = pixels[56 * 64 + 56];   // lower right: yellow Dota world geometry (proves X axis not mirrored)
         var handPx = pixels[32 * 64 + 32];   // dead center: blue foreground cube over world
         Check(skyPx.b > skyPx.r && skyPx.b > 110, $"single-layer shader replaces sky void with 3D sky ({skyPx.r},{skyPx.g},{skyPx.b})");
+        Check(borderPx.b > borderPx.r && borderPx.b > 130 && borderPx.g < 225, $"dilated tree border produces clean sky with no dark or green halo ({borderPx.r},{borderPx.g},{borderPx.b})");
+        Check(leafPx.g > 175 && leafPx.r < 90, $"tree foliage stays vivid and crisp near sky silhouette ({leafPx.r},{leafPx.g},{leafPx.b})");
         Check(worldL.r > 210 && worldL.g < 35 && worldL.b < 35, $"single-layer shader projects lower-left sRGB ({worldL.r},{worldL.g},{worldL.b})");
         Check(worldR.r > 210 && worldR.g > 200 && worldR.b < 35, $"single-layer shader projects lower-right unmirrored ({worldR.r},{worldR.g},{worldR.b})");
         Check(handPx.b > 180 && handPx.r < 90, $"foreground hands/weapons draw cleanly over world ({handPx.r},{handPx.g},{handPx.b})");
@@ -251,8 +260,11 @@ static unsafe class EyeChecks
             {
                 var pixel = Read(texture, eye, 320, 240, 1, 1);
                 var sky = Read(texture, eye, 320, 10, 1, 1);
+                var border = Read(texture, eye, 320, 63, 1, 1);
                 if (pixel[0] != (byte)id || pixel[1] != (byte)(id >> 8) || pixel[2] != (eye == 1 ? 255 : 0) || pixel[3] != 255) wrong++;
                 if (sky[3] != 0) wrong++;
+                // Row 63 borders solid row 64: black sky void must be replaced by dilated solid RGB with sentinel alpha ~15.
+                if (border[0] != (byte)id || border[1] != (byte)(id >> 8) || border[2] != (eye == 1 ? 255 : 0) || Math.Abs(border[3] - 15) > 1) wrong++;
             }
         }
         bridge.Idle();
