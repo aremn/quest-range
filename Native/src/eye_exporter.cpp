@@ -31,23 +31,160 @@ DXGI_FORMAT DepthSrvFormat(DXGI_FORMAT format) {
     }
 }
 
-// Packs a hardware-depth world/sky mask into alpha without disturbing Dota's OM/VS/PS state.
-// Empty sky / far plane sits at 0.0 (reverse-Z) or 1.0 (standard-Z); both are faded symmetrically.
+// Single-pass D3D11 Compute Shader:
+// 1) NVIDIA FXAA 3.11-style quality anti-aliasing on sRGB eye color (eliminates VR edge shimmer & staircasing).
+// 2) Hardware-depth world/sky mask in alpha with 3x3 silhouette coverage AA and soft far-horizon dissolve.
 const char kDepthMaskCs[] = R"HLSL(
 Texture2D<float4> srcColor : register(t0);
 Texture2D<float>  srcDepth : register(t1);
+SamplerState      linClamp : register(s0);
 RWTexture2D<unorm float4> dstOut : register(u0);
+
+float luma(float3 c) {
+    return dot(c, float3(0.299, 0.587, 0.114));
+}
+
+float depthMaskAt(int2 p, int2 maxCoord) {
+    float d = srcDepth.Load(int3(clamp(p, int2(0, 0), maxCoord), 0));
+    float nearZero = smoothstep(0.00010, 0.00048, d);
+    float nearOne  = smoothstep(0.00010, 0.00048, 1.0 - d);
+    return nearZero * nearOne;
+}
 
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
     uint w, h;
     dstOut.GetDimensions(w, h);
     if (id.x >= w || id.y >= h) return;
-    float3 rgb = srcColor.Load(int3(id.xy, 0)).rgb;
-    float d = srcDepth.Load(int3(id.xy, 0));
-    float nearZero = smoothstep(0.00015, 0.00055, d);
-    float nearOne  = smoothstep(0.00015, 0.00055, 1.0 - d);
-    dstOut[id.xy] = float4(rgb, nearZero * nearOne);
+
+    int2 ip = int2(id.xy);
+    int2 maxCoord = int2(w - 1, h - 1);
+    float2 rcpFrame = float2(1.0 / (float)w, 1.0 / (float)h);
+    float2 uv = (float2(ip) + 0.5) * rcpFrame;
+
+    // --- 1. FXAA 3.11 Quality on sRGB eye color ---
+    float3 rgbM  = srcColor.Load(int3(ip, 0)).rgb;
+    float3 rgbN  = srcColor.Load(int3(clamp(ip + int2( 0, -1), int2(0, 0), maxCoord), 0)).rgb;
+    float3 rgbS  = srcColor.Load(int3(clamp(ip + int2( 0,  1), int2(0, 0), maxCoord), 0)).rgb;
+    float3 rgbW  = srcColor.Load(int3(clamp(ip + int2(-1,  0), int2(0, 0), maxCoord), 0)).rgb;
+    float3 rgbE  = srcColor.Load(int3(clamp(ip + int2( 1,  0), int2(0, 0), maxCoord), 0)).rgb;
+
+    float lumaM = luma(rgbM);
+    float lumaN = luma(rgbN);
+    float lumaS = luma(rgbS);
+    float lumaW = luma(rgbW);
+    float lumaE = luma(rgbE);
+
+    float rangeMin = min(lumaM, min(min(lumaN, lumaS), min(lumaW, lumaE)));
+    float rangeMax = max(lumaM, max(max(lumaN, lumaS), max(lumaW, lumaE)));
+    float range = rangeMax - rangeMin;
+
+    float3 aaRgb = rgbM;
+    if (range >= max(0.0312, rangeMax * 0.125)) {
+        float lumaNW = luma(srcColor.Load(int3(clamp(ip + int2(-1, -1), int2(0, 0), maxCoord), 0)).rgb);
+        float lumaNE = luma(srcColor.Load(int3(clamp(ip + int2( 1, -1), int2(0, 0), maxCoord), 0)).rgb);
+        float lumaSW = luma(srcColor.Load(int3(clamp(ip + int2(-1,  1), int2(0, 0), maxCoord), 0)).rgb);
+        float lumaSE = luma(srcColor.Load(int3(clamp(ip + int2( 1,  1), int2(0, 0), maxCoord), 0)).rgb);
+
+        float lumaNS = lumaN + lumaS;
+        float lumaWE = lumaW + lumaE;
+        float lumaCornersW = lumaNW + lumaSW;
+        float lumaCornersE = lumaNE + lumaSE;
+        float lumaCornersN = lumaNW + lumaNE;
+        float lumaCornersS = lumaSW + lumaSE;
+
+        float edgeHorz = abs(-2.0 * lumaW + lumaCornersW) + abs(-2.0 * lumaM + lumaNS) * 2.0 + abs(-2.0 * lumaE + lumaCornersE);
+        float edgeVert = abs(-2.0 * lumaN + lumaCornersN) + abs(-2.0 * lumaM + lumaWE) * 2.0 + abs(-2.0 * lumaS + lumaCornersS);
+        bool horzSpan = edgeHorz >= edgeVert;
+
+        float subpixLuma = (2.0 * (lumaNS + lumaWE) + (lumaCornersN + lumaCornersS)) * (1.0 / 12.0);
+        float subpixC = saturate(abs(subpixLuma - lumaM) / range);
+        float subpixD = (-2.0 * subpixC + 3.0) * subpixC * subpixC;
+        float subpixBlend = subpixD * subpixD * 0.75;
+
+        float luma1 = horzSpan ? lumaN : lumaW;
+        float luma2 = horzSpan ? lumaS : lumaE;
+        float grad1 = abs(luma1 - lumaM);
+        float grad2 = abs(luma2 - lumaM);
+        bool is1Steepest = grad1 >= grad2;
+        float gradScaled = 0.25 * max(grad1, grad2);
+
+        float stepLen = horzSpan ? rcpFrame.y : rcpFrame.x;
+        float lumaLocalAvg;
+        if (is1Steepest) {
+            stepLen = -stepLen;
+            lumaLocalAvg = 0.5 * (luma1 + lumaM);
+        } else {
+            lumaLocalAvg = 0.5 * (luma2 + lumaM);
+        }
+
+        float2 curUv = uv;
+        if (horzSpan) curUv.y += stepLen * 0.5;
+        else          curUv.x += stepLen * 0.5;
+
+        float2 offset = horzSpan ? float2(rcpFrame.x, 0.0) : float2(0.0, rcpFrame.y);
+        float2 uv1 = curUv - offset;
+        float2 uv2 = curUv + offset;
+
+        float lumaEnd1 = luma(srcColor.SampleLevel(linClamp, uv1, 0).rgb) - lumaLocalAvg;
+        float lumaEnd2 = luma(srcColor.SampleLevel(linClamp, uv2, 0).rgb) - lumaLocalAvg;
+        bool reached1 = abs(lumaEnd1) >= gradScaled;
+        bool reached2 = abs(lumaEnd2) >= gradScaled;
+        bool reachedBoth = reached1 && reached2;
+
+        static const float kSteps[6] = { 1.0, 1.5, 2.0, 2.0, 4.0, 8.0 };
+        [unroll]
+        for (int s = 0; s < 6; s++) {
+            if (reachedBoth) break;
+            if (!reached1) {
+                uv1 -= offset * kSteps[s];
+                lumaEnd1 = luma(srcColor.SampleLevel(linClamp, uv1, 0).rgb) - lumaLocalAvg;
+                reached1 = abs(lumaEnd1) >= gradScaled;
+            }
+            if (!reached2) {
+                uv2 += offset * kSteps[s];
+                lumaEnd2 = luma(srcColor.SampleLevel(linClamp, uv2, 0).rgb) - lumaLocalAvg;
+                reached2 = abs(lumaEnd2) >= gradScaled;
+            }
+            reachedBoth = reached1 && reached2;
+        }
+
+        float dist1 = horzSpan ? (uv.x - uv1.x) : (uv.y - uv1.y);
+        float dist2 = horzSpan ? (uv2.x - uv.x) : (uv2.y - uv.y);
+        bool isDir1 = dist1 < dist2;
+        float distMin = min(dist1, dist2);
+        float spanLen = max(dist1 + dist2, 1e-5);
+        float pixelOffset = -distMin / spanLen + 0.5;
+
+        bool lumaMSmaller = lumaM < lumaLocalAvg;
+        bool goodSpan = ((isDir1 ? lumaEnd1 : lumaEnd2) < 0.0) != lumaMSmaller;
+        float finalOffset = max(goodSpan ? pixelOffset : 0.0, subpixBlend);
+
+        float2 finalUv = uv;
+        if (horzSpan) finalUv.y += finalOffset * stepLen;
+        else          finalUv.x += finalOffset * stepLen;
+        aaRgb = srcColor.SampleLevel(linClamp, finalUv, 0).rgb;
+    }
+
+    // --- 2. Hardware-depth world/sky mask with 3x3 silhouette coverage AA ---
+    float aC = depthMaskAt(ip, maxCoord);
+    float aN = depthMaskAt(ip + int2( 0, -1), maxCoord);
+    float aS = depthMaskAt(ip + int2( 0,  1), maxCoord);
+    float aW = depthMaskAt(ip + int2(-1,  0), maxCoord);
+    float aE = depthMaskAt(ip + int2( 1,  0), maxCoord);
+    float aMin = min(aC, min(min(aN, aS), min(aW, aE)));
+    float aMax = max(aC, max(max(aN, aS), max(aW, aE)));
+
+    float alpha = aC;
+    if (aMax - aMin > 0.25) {
+        float aNW = depthMaskAt(ip + int2(-1, -1), maxCoord);
+        float aNE = depthMaskAt(ip + int2( 1, -1), maxCoord);
+        float aSW = depthMaskAt(ip + int2(-1,  1), maxCoord);
+        float aSE = depthMaskAt(ip + int2( 1,  1), maxCoord);
+        alpha = (aC * 4.0 + (aN + aS + aW + aE) * 2.0 + (aNW + aNE + aSW + aSE)) * (1.0 / 16.0);
+    }
+
+    dstOut[id.xy] = float4(aaRgb, alpha);
 }
 )HLSL";
 
@@ -62,6 +199,7 @@ uint64_t GiveTo(HANDLE process, HANDLE local) {
 } // namespace
 
 void EyeExporter::ReleaseMask() {
+    if (maskSampler_) { maskSampler_->Release(); maskSampler_ = nullptr; }
     if (maskOutUav_) { maskOutUav_->Release(); maskOutUav_ = nullptr; }
     if (maskOut_) { maskOut_->Release(); maskOut_ = nullptr; }
     if (maskDepthSrv_) { maskDepthSrv_->Release(); maskDepthSrv_ = nullptr; }
@@ -101,7 +239,7 @@ bool EyeExporter::PrepareMask(ID3D11Device* device, DXGI_FORMAT colorFmt, DXGI_F
     HRESULT hr = D3DCompile(kDepthMaskCs, std::strlen(kDepthMaskCs), "qr_depth_mask.hlsl",
         nullptr, nullptr, "main", "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &bytecode, &errors);
     if (FAILED(hr) || !bytecode) {
-        Logf("[Eyes] Depth mask CS compile failed: 0x%08lx (%s)",
+        Logf("[Eyes] FXAA + depth mask CS compile failed: 0x%08lx (%s)",
             static_cast<unsigned long>(hr),
             errors ? static_cast<const char*>(errors->GetBufferPointer()) : "no details");
         if (errors) errors->Release();
@@ -113,6 +251,12 @@ bool EyeExporter::PrepareMask(ID3D11Device* device, DXGI_FORMAT colorFmt, DXGI_F
 
     hr = device->CreateComputeShader(bytecode->GetBufferPointer(), bytecode->GetBufferSize(), nullptr, &maskCs_);
     bytecode->Release();
+
+    D3D11_SAMPLER_DESC samp{};
+    samp.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+    samp.AddressU = samp.AddressV = samp.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+    samp.MaxLOD = D3D11_FLOAT32_MAX;
+    if (SUCCEEDED(hr)) hr = device->CreateSamplerState(&samp, &maskSampler_);
 
     D3D11_TEXTURE2D_DESC cDesc{};
     cDesc.Width = width_;
@@ -159,13 +303,13 @@ bool EyeExporter::PrepareMask(ID3D11Device* device, DXGI_FORMAT colorFmt, DXGI_F
     }
 
     if (FAILED(hr)) {
-        Logf("[Eyes] Depth mask pipeline init failed: 0x%08lx -> falling back to raw copy", static_cast<unsigned long>(hr));
+        Logf("[Eyes] FXAA + depth mask pipeline init failed: 0x%08lx -> falling back to raw copy", static_cast<unsigned long>(hr));
         ReleaseMask();
         maskDisabled_ = true;
         return false;
     }
     maskDepthFmt_ = depthFmt;
-    Logf("[Eyes] Depth sky-mask CS ready (%ux%u depthFmt=%u -> srvFmt=%u)",
+    Logf("[Eyes] FXAA 3.11 + Depth sky-mask CS ready (%ux%u depthFmt=%u -> srvFmt=%u)",
         width_, height_, static_cast<unsigned>(depthFmt), static_cast<unsigned>(depthSrvFmt));
     return true;
 }
@@ -293,15 +437,19 @@ bool EyeExporter::CopyEye(ID3D11DeviceContext* ctx, ID3D11Texture2D* src, ID3D11
 
                 ID3D11ComputeShader* prevCs = nullptr;
                 ID3D11ShaderResourceView* prevSrvs[2] = {};
+                ID3D11SamplerState* prevSamps[1] = {};
                 ID3D11UnorderedAccessView* prevUavs[1] = {};
                 ctx->CSGetShader(&prevCs, nullptr, nullptr);
                 ctx->CSGetShaderResources(0, 2, prevSrvs);
+                ctx->CSGetSamplers(0, 1, prevSamps);
                 ctx->CSGetUnorderedAccessViews(0, 1, prevUavs);
 
                 ID3D11ShaderResourceView* srvs[2] = {maskColorSrv_, maskDepthSrv_};
+                ID3D11SamplerState* samps[1] = {maskSampler_};
                 ID3D11UnorderedAccessView* uavs[1] = {maskOutUav_};
                 ctx->CSSetShader(maskCs_, nullptr, 0);
                 ctx->CSSetShaderResources(0, 2, srvs);
+                ctx->CSSetSamplers(0, 1, samps);
                 ctx->CSSetUnorderedAccessViews(0, 1, uavs, nullptr);
                 ctx->Dispatch((width_ + 7) / 8, (height_ + 7) / 8, 1);
 
@@ -312,9 +460,11 @@ bool EyeExporter::CopyEye(ID3D11DeviceContext* ctx, ID3D11Texture2D* src, ID3D11
 
                 ctx->CSSetShader(prevCs, nullptr, 0);
                 ctx->CSSetShaderResources(0, 2, prevSrvs);
+                ctx->CSSetSamplers(0, 1, prevSamps);
                 ctx->CSSetUnorderedAccessViews(0, 1, prevUavs, nullptr);
                 if (prevCs) prevCs->Release();
                 for (auto* s : prevSrvs) if (s) s->Release();
+                for (auto* sm : prevSamps) if (sm) sm->Release();
                 for (auto* u : prevUavs) if (u) u->Release();
 
                 sourceForCopy = maskOut_;

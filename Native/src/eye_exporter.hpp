@@ -37,6 +37,7 @@ private:
     ID3D11ShaderResourceView* maskDepthSrv_ = nullptr;
     ID3D11Texture2D* maskOut_ = nullptr;
     ID3D11UnorderedAccessView* maskOutUav_ = nullptr;
+    ID3D11SamplerState* maskSampler_ = nullptr;
     DXGI_FORMAT maskDepthFmt_ = DXGI_FORMAT_UNKNOWN;
     bool maskDisabled_ = false;
     uint64_t value_ = 0;

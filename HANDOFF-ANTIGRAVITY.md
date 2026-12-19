@@ -1,5 +1,16 @@
 # Dota VR · передача Antigravity · 19 декабря 2026
 
+## 19.12.2026 01:45 · графика, сглаживание FXAA 3.11, Catmull-Rom + CAS и возврат 90 Гц (`agy/vr-stereo-polish`)
+
+В живом тесте `ae96389` подтверждены все 4 прошлых фикса (двоение рук исчезло, 3D-небо, 3D-полосы HP и прицел лука работают). Зафиксирована просадка кадра Доты до 24–32 мс из-за `r_farz 10000` и `mat_vsync 1` в `video_tools.txt`, а также нехватка сглаживания и чёткости картинки вблизи.
+
+Что добавлено (требует живой проверки в шлеме):
+- **Сглаживание и чёткий контур неба (`Native/src/eye_exporter.cpp`):** в D3D11 Compute Shader встроен полный **FXAA 3.11 Quality** (6-шаговый поиск граней + subpixel AA) + 3×3 сглаживание границы силуэтов деревьев/башен на фоне 3D-неба.
+- **Апскейл + резкость в `PrimaryStereo` (`Quest/WorldEye.hlsl`, `Quest/WorldLayer.cs`):** вместо билинейного `Sample` работает **5-tap Catmull-Rom бикубический фильтр** с защитой от звона + **AMD FidelityFX CAS** (`0.45`) только внутри мира (без порчи сглаженного контура неба) + мягкая коррекция насыщенности под LCD Quest 2.
+- **Настройки движка Dota и 90 Гц (`Native/Launch-Copy.ps1`):** `+mat_vsync 0` (убрал привязку к мониторному VSync), `+r_farz 5500` (вернул производительность при мягком растворении горизонта), `+r_depth_of_field 0` (убрал RTS-размытие), `+r_texturefilteringquality 5` (16× AF), `+r_texture_stream_mip_bias -1`, `+cl_globallight_shadow_mode 3`, `+r_dota_allow_highquality_shadows 1`, `+r_grass_quality 3`, normal/parallax/SSAO/specular/bloom.
+
+Проверено без шлема: `qr_resolver_test` (16/16), `Checks` + GPU `WorldShaderCheck`, `Checks --eyes qr_eyes_test.exe` (338 пар, 0 ошибок, `p50 5,8 мс`), `bun test` (309), Lua 5.1 PASS.
+
 ## 19.12.2026 01:30 · фикс двоения рук, 3D-неба, HP-полос и прицела лука (`agy/vr-stereo-polish`)
 
 Живой тест с кнопкой `X` подтвердил: при скрытии второго слоя OpenXR (`WorldLayer`) двоение рук исчезало полностью. Причина — композитинг двух слоёв `XrCompositionLayerProjection` в SteamVR OpenXR (симметричный `WorldLayer` под асимметричным `PrimaryStereo`).

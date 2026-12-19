@@ -192,7 +192,8 @@ internal sealed unsafe class WorldLayer : IDisposable
         mat.RightRight = Axis(rightPose.Right);
         mat.RightUp = Axis(rightPose.Up);
         mat.RightFwd = Axis(rightPose.Forward);
-        mat.TanXy = new Vec4(fitX, fitY, skyEnabled ? 1f : 0f, 0f);
+        mat.TanXy = new Vec4(fitX, fitY, skyEnabled ? 1f : 0f, 0.45f);
+        mat.TexelSize = new Vec4(1f / Math.Max(1, left.Width), 1f / Math.Max(1, left.Height), left.Width, left.Height);
         var sun = look.DirFromDota(new Vec3(-35f, 55f, 75f)).Normalized;
         var east = look.DirFromDota(new Vec3(Look.UnitsPerMeter, 0, 0)).Normalized;
         var north = look.DirFromDota(new Vec3(0, Look.UnitsPerMeter, 0)).Normalized;

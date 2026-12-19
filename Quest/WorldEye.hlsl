@@ -9,10 +9,11 @@ float4 left_fwd;
 float4 right_right;
 float4 right_up;
 float4 right_fwd;
-float4 tan_xy;    // x = fitX, y = fitY, z = skyEnabled (1 or 0), w = 0
-float4 sun_dir;   // xyz = normalized sun direction in StereoKit room space
-float4 sky_east;  // xyz = Dota +X direction in room space (keeps clouds world-locked on snap turn)
-float4 sky_north; // xyz = Dota +Y direction in room space
+float4 tan_xy;     // x = fitX, y = fitY, z = skyEnabled (1 or 0), w = sharpen strength (0..1)
+float4 sun_dir;    // xyz = normalized sun direction in StereoKit room space
+float4 sky_east;   // xyz = Dota +X direction in room space (keeps clouds world-locked on snap turn)
+float4 sky_north;  // xyz = Dota +Y direction in room space
+float4 texel_size; // x = 1/w, y = 1/h, z = w, w = h
 
 Texture2D    eye_left    : register(t0);
 SamplerState eye_left_s  : register(s0);
@@ -104,6 +105,86 @@ float3 procedural_sky(float3 dir) {
     return sky;
 }
 
+float4 sample_eye(bool isRight, float2 uv) {
+    return isRight
+        ? eye_right.Sample(eye_right_s, saturate(uv))
+        : eye_left.Sample(eye_left_s, saturate(uv));
+}
+
+// Fast 5-tap Catmull-Rom bicubic upscale + AMD FidelityFX CAS (Contrast Adaptive Sharpening).
+// Keeps texture detail sharp at 2576x2696 VR output while preventing ringing on sharp edges.
+float4 sample_upscale_cas(bool isRight, float2 uv, float sharpStrength) {
+    float2 size = texel_size.zw;
+    float2 inv  = texel_size.xy;
+    if (size.x < 2.0 || size.y < 2.0) {
+        return sample_eye(isRight, uv);
+    }
+    // 5-tap Catmull-Rom bicubic
+    float2 samplePos = uv * size;
+    float2 texPos1   = floor(samplePos - 0.5) + 0.5;
+    float2 f         = samplePos - texPos1;
+    float2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
+    float2 w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
+    float2 w2 = f * (0.5 + f * (2.0 - 1.5 * f));
+    float2 w3 = f * f * (-0.5 + 0.5 * f);
+
+    float2 w12      = w1 + w2;
+    float2 offset12 = w2 / max(w12, 1e-4);
+
+    float2 tc0  = (texPos1 - 1.0) * inv;
+    float2 tc3  = (texPos1 + 2.0) * inv;
+    float2 tc12 = (texPos1 + offset12) * inv;
+
+    float4 sTop   = sample_eye(isRight, float2(tc12.x, tc0.y));
+    float4 sLeft  = sample_eye(isRight, float2(tc0.x,  tc12.y));
+    float4 sMid   = sample_eye(isRight, float2(tc12.x, tc12.y));
+    float4 sRight = sample_eye(isRight, float2(tc3.x,  tc12.y));
+    float4 sBot   = sample_eye(isRight, float2(tc12.x, tc3.y));
+
+    float wTop   = w12.x * w0.y;
+    float wLeft  = w0.x  * w12.y;
+    float wMid   = w12.x * w12.y;
+    float wRight = w3.x  * w12.y;
+    float wBot   = w12.x * w3.y;
+    float wSum   = wTop + wLeft + wMid + wRight + wBot;
+
+    float4 bicubic = (sTop * wTop + sLeft * wLeft + sMid * wMid + sRight * wRight + sBot * wBot) / max(wSum, 1e-4);
+    // Clamp against neighborhood bounds to eliminate Catmull-Rom halo ringing on high-contrast silhouettes.
+    float4 minN = min(sMid, min(min(sTop, sBot), min(sLeft, sRight)));
+    float4 maxN = max(sMid, max(max(sTop, sBot), max(sLeft, sRight)));
+    float4 base = clamp(bicubic, minN, maxN);
+
+    if (sharpStrength > 0.001) {
+        // AMD FidelityFX CAS on RGB (strictly skips sky silhouettes so alpha edges stay silky smooth).
+        float3 c = base.rgb;
+        float3 n = sTop.rgb;
+        float3 s = sBot.rgb;
+        float3 w = sLeft.rgb;
+        float3 e = sRight.rgb;
+        float3 mn = min(c, min(min(n, s), min(w, e)));
+        float3 mx = max(c, max(max(n, s), max(w, e)));
+        // Soft knee avoids amplifying noise or aliased high-contrast edges.
+        float3 amp = saturate(min(mn, 1.0 - mx) / max(mx, 1e-4));
+        float3 weight = sqrt(amp) * (-0.125 * sharpStrength);
+        float3 sharpened = (c + (n + s + w + e) * weight) / max(1.0 + 4.0 * weight, 1e-4);
+        // Only apply sharpening on solid world interior (not on feathered sky silhouette pixels).
+        float interior = smoothstep(0.65, 0.98, minN.a);
+        base.rgb = saturate(lerp(c, sharpened, interior));
+    }
+    return base;
+}
+
+float3 vr_color_polish(float3 rgb) {
+    // Restrained vibrance boost for Quest 2 LCD panels without crushing shadows or shifting hues.
+    float l = dot(rgb, float3(0.2126, 0.7152, 0.0722));
+    float maxC = max(rgb.r, max(rgb.g, rgb.b));
+    float minC = min(rgb.r, min(rgb.g, rgb.b));
+    float sat = maxC - minC;
+    // Boost muted colors gently, leave already-vivid spells/effects natural.
+    float boost = 0.09 * (1.0 - saturate(sat * 1.4));
+    return saturate(lerp(float3(l, l, l), rgb, 1.0 + boost));
+}
+
 float4 ps(psIn input) : SV_TARGET {
     float3 dir = normalize(input.ray);
     bool isRight = input.eye > 0.5;
@@ -121,19 +202,18 @@ float4 ps(psIn input) : SV_TARGET {
     );
 
     float inBounds = (cz > 0.001 && uv.x >= 0.0 && uv.x <= 1.0 && uv.y >= 0.0 && uv.y <= 1.0) ? 1.0 : 0.0;
-    float4 dota = isRight
-        ? eye_right.Sample(eye_right_s, saturate(uv))
-        : eye_left.Sample(eye_left_s, saturate(uv));
+    float4 dota = sample_upscale_cas(isRight, uv, tan_xy.w);
 
     if (tan_xy.z < 0.5) {
         return float4(dota.rgb * inBounds, 1.0);
     }
 
     float3 sky = procedural_sky(dir);
+    float3 worldRgb = vr_color_polish(dota.rgb);
     float worldMask = inBounds * dota.a;
     // Preserve bright spells, tower beams and sparks drawn over empty sky without bringing back dark void clouds.
     float peak = max(dota.r, max(dota.g, dota.b));
     float particleGlow = smoothstep(0.09, 0.30, peak) * inBounds;
     float3 skyBg = sky + dota.rgb * particleGlow;
-    return float4(lerp(skyBg, dota.rgb, worldMask), 1.0);
+    return float4(lerp(skyBg, worldRgb, worldMask), 1.0);
 }

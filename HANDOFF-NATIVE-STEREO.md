@@ -3,6 +3,12 @@
 Дата: 18 декабря 2026. Продолжение `HANDOFF-CLAUDE.md` и `SOURCE2-VR.md` (build 27492200).
 Общайся кратко по-русски. Все правила из `AGENTS.md` и `HANDOFF-CLAUDE.md` продолжают действовать.
 
+## 19.12.2026 01:45 · FXAA 3.11 + Catmull-Rom/CAS + ультра-графика и 90 Гц (`agy/vr-stereo-polish`)
+
+- В `EyeExporter` (`Native/src/eye_exporter.cpp`) поверх depth-маски добавлен **FXAA 3.11 Quality** (6-шаговый edge search) и 3×3 coverage-сглаживание контура неба (на `Checks --eyes`: 338 пар, 0 ошибок, `p50 5,8 мс`).
+- В `Quest/WorldEye.hlsl` добавлен 5-tap Catmull-Rom + AMD FidelityFX CAS (`0.45`) + мягкая коррекция цвета для Quest 2 LCD.
+- В `Native/Launch-Copy.ps1`: `+mat_vsync 0`, `+r_farz 5500`, `+r_depth_of_field 0`, `+r_texturefilteringquality 5` (16× AF), `+r_texture_stream_mip_bias -1`, ультра-тени/трава/SSAO/normal/parallax. В шлеме ещё не проверено.
+
 ## 19.12.2026 01:30 · единый слой OpenXR, 3D-небо по глубине, 3D HP и прицел лука (`agy/vr-stereo-polish`)
 
 - Живой тест с `X` доказал: двоение рук вызывал второй слой `XrCompositionLayerProjection` (`WorldLayer` в SteamVR). Перешли на единый `PrimaryStereo`: `WorldEye.hlsl` репроецирует оба глаза Доты через `Renderer.SkyMaterial` по точным позам и `Fit(tanX, tanY)` без второго OpenXR-слоя.
